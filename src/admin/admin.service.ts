@@ -1,12 +1,26 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { Payment } from '../payments/payment.entity';
 import { BackupService } from '../backup/backup.service';
 import { AdminAlertService } from './admin-alert.service';
 
+interface RuntimeConfigSchemaEntry {
+  type: 'string' | 'number' | 'boolean';
+  default: string | number | boolean;
+}
+
+const RUNTIME_CONFIG_SCHEMA: Record<string, RuntimeConfigSchemaEntry> = {
+  'app.maintenanceMode': { type: 'boolean', default: false },
+  'app.maxUploadSizeMb': { type: 'number', default: 10 },
+  'app.supportEmail': { type: 'string', default: 'support@example.com' },
+  'payments.retryAttempts': { type: 'number', default: 3 },
+  'payments.timeoutMs': { type: 'number', default: 30000 },
+  'backup.retentionDays': { type: 'number', default: 30 },
+};
+
 @Injectable()
-export class AdminService {
+export class AdminService implements OnModuleInit {
   private readonly logger = new Logger(AdminService.name);
 
   constructor(
@@ -15,6 +29,70 @@ export class AdminService {
     private readonly backupService: BackupService,
     private readonly adminAlertService: AdminAlertService,
   ) {}
+
+  /**
+   * Validates all known runtime config keys at startup so corrupt DB values
+   * are caught early instead of crashing the app at first use.
+   */
+  onModuleInit(): void {
+    const result = this.validateRuntimeConfig();
+    if (!result.valid) {
+      this.logger.warn(
+        `Runtime config validation failed at startup for keys: ${result.invalidKeys.join(', ')}. Falling back to defaults.`,
+      );
+    }
+  }
+
+  /**
+   * Validates all known runtime config keys against the schema and returns
+   * the validation result. Invalid values are reported with their expected type.
+   */
+  validateRuntimeConfig(): {
+    valid: boolean;
+    invalidKeys: string[];
+    values: Record<string, string | number | boolean>;
+  } {
+    const invalidKeys: string[] = [];
+    const values: Record<string, string | number | boolean> = {};
+
+    for (const [key, schema] of Object.entries(RUNTIME_CONFIG_SCHEMA)) {
+      const raw = process.env[key];
+      if (raw === undefined || raw === '') {
+        values[key] = schema.default;
+        continue;
+      }
+
+      const parsed = this.parseRuntimeConfigValue(raw, schema.type);
+      if (parsed === undefined) {
+        invalidKeys.push(key);
+        values[key] = schema.default;
+      } else {
+        values[key] = parsed;
+      }
+    }
+
+    return { valid: invalidKeys.length === 0, invalidKeys, values };
+  }
+
+  private parseRuntimeConfigValue(
+    raw: string,
+    type: RuntimeConfigSchemaEntry['type'],
+  ): string | number | boolean | undefined {
+    switch (type) {
+      case 'boolean':
+        if (raw === 'true') return true;
+        if (raw === 'false') return false;
+        return undefined;
+      case 'number': {
+        const num = Number(raw);
+        return Number.isFinite(num) ? num : undefined;
+      }
+      case 'string':
+        return raw;
+      default:
+        return undefined;
+    }
+  }
 
   /**
    * Restores a backup and verifies the restored data integrity by comparing
