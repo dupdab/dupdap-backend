@@ -638,3 +638,6 @@ integration code, see the [Merchant API examples](docs/examples/README.md)
 
 <!-- handsoff-issue-934 -->
 - #934: admin: alert deduplication key not namespaced by type — different alert types can suppress each other
+
+<!-- handsoff-issue-1304 -->
+- #1304: fee-config: fee configuration entity has no history table — fee changes are not auditable
