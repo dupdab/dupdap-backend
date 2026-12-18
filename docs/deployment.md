@@ -60,6 +60,76 @@ Backups are written to S3 by the scheduled backup job. Restore procedures, RTO/R
 - [ ] Confirm WAL archiving is healthy so point-in-time recovery is available (see below).
 - [ ] After any restore, re-run the smoke tests above and verify `/health/ready` before resuming traffic.
 
+### S3 backup bucket lifecycle policy
+
+`BACKUP_RETENTION_DAYS` (default `30`) controls the app-side pruning of old backups. If the backup job crashes or is paused before pruning, objects would otherwise accumulate in S3 indefinitely. Configure an S3 object lifecycle policy on the backup bucket to expire objects after `BACKUP_RETENTION_DAYS + 7` days (the extra 7 days gives a safety margin for in-flight restores and delayed pruning).
+
+Set the lifecycle expiration to match your configured `BACKUP_RETENTION_DAYS` (e.g. `30 + 7 = 37` days by default). Apply the rule to the backup prefix (e.g. `backups/`) so it does not affect unrelated objects in the bucket.
+
+**Terraform snippet:**
+
+```hcl
+resource "aws_s3_bucket_lifecycle_configuration" "backup" {
+  bucket = aws_s3_bucket.backups.id
+
+  rule {
+    id     = "expire-old-backups"
+    status = "Enabled"
+
+    filter {
+      prefix = "backups/"
+    }
+
+    expiration {
+      # BACKUP_RETENTION_DAYS + 7 (default 30 + 7 = 37)
+      days = 37
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 7
+    }
+  }
+}
+```
+
+**AWS CDK snippet (TypeScript):**
+
+```ts
+import * as s3 from 'aws-cdk-lib/aws-s3';
+
+const backupBucket = new s3.Bucket(this, 'BackupBucket', {
+  versioned: true,
+  lifecycleRules: [
+    {
+      id: 'expire-old-backups',
+      prefix: 'backups/',
+      // BACKUP_RETENTION_DAYS + 7 (default 30 + 7 = 37)
+      expiration: cdk.Duration.days(37),
+      noncurrentVersionExpiration: cdk.Duration.days(7),
+    },
+  ],
+});
+```
+
+**AWS CLI (one-off / verification):**
+
+```bash
+aws s3api put-bucket-lifecycle-configuration \
+  --bucket "$BACKUP_BUCKET" \
+  --lifecycle-configuration '{
+    "Rules": [{
+      "ID": "expire-old-backups",
+      "Status": "Enabled",
+      "Filter": {"Prefix": "backups/"},
+      "Expiration": {"Days": 37},
+      "NoncurrentVersionExpiration": {"NoncurrentDays": 7}
+    }]
+  }'
+```
+
+- [ ] Confirm the backup bucket has a lifecycle rule expiring `backups/` objects after `BACKUP_RETENTION_DAYS + 7` days.
+- [ ] If `BACKUP_RETENTION_DAYS` is changed, update the lifecycle rule's `days` value to match (`BACKUP_RETENTION_DAYS + 7`).
+
 ## WAL archiving and point-in-time recovery (PITR)
 
 Daily base backups alone limit recovery granularity to the last backup. To recover to an arbitrary point in time (e.g. just before a bad migration or data corruption), PostgreSQL must continuously archive its write-ahead log (WAL) segments. WAL archiving is required for PITR; without it, RPO is effectively the daily backup interval.
