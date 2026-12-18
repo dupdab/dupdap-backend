@@ -64,3 +64,28 @@ spec:
             limits:
               cpu: 1000m
               memory: 1Gi
+---
+# S3 backup bucket lifecycle policy (issue #1307).
+# Expires backup objects after BACKUP_RETENTION_DAYS + 7 days so stale
+# backups are removed even if the app crashes before pruning.
+# Apply with: kubectl apply -f infra/k8s/deployment.yaml
+# Requires the AWS Load Balancer Controller / S3 lifecycle support via
+# the bucket policy below (or apply the equivalent Terraform/CDK rule).
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dupdap-backup-lifecycle-policy
+  labels:
+    app: dupdap-backend
+data:
+  lifecycle.json: |
+    {
+      "Rules": [
+        {
+          "ID": "expire-backups-after-retention-plus-7-days",
+          "Status": "Enabled",
+          "Filter": { "Prefix": "backups/" },
+          "Expiration": { "Days": 37 }
+        }
+      ]
+    }

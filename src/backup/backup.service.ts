@@ -107,6 +107,43 @@ export class BackupService {
     }
   }
 
+  /**
+   * Verifies restored backup integrity by comparing the restored payments row
+   * count against the pre-backup snapshot count. Raises an admin alert on mismatch.
+   */
+  async verifyRestoreIntegrity(expectedPaymentsCount: number): Promise<boolean> {
+    const host = this.config.getOrThrow<string>('DB_HOST');
+    const port = this.config.get<number>('DB_PORT', 5432);
+    const user = this.config.getOrThrow<string>('DB_USER');
+    const dbName = this.config.getOrThrow<string>('DB_NAME');
+    const password = this.config.getOrThrow<string>('DB_PASSWORD');
+
+    const { stdout } = await execFileAsync(
+      'psql',
+      ['-h', host, '-p', String(port), '-U', user, '-d', dbName, '-tAc', 'SELECT COUNT(*) FROM payments'],
+      { env: { ...process.env, PGPASSWORD: password } },
+    );
+
+    const actualPaymentsCount = parseInt(stdout.trim(), 10);
+
+    if (actualPaymentsCount !== expectedPaymentsCount) {
+      this.logger.error(
+        `Restore verification failed: expected ${expectedPaymentsCount} payments, found ${actualPaymentsCount}`,
+      );
+      await this.alertService.raise({
+        type: AdminAlertType.BACKUP_FAILURE,
+        dedupeKey: 'db-restore-verification',
+        message: `Restore verification mismatch: expected ${expectedPaymentsCount} payments, found ${actualPaymentsCount}`,
+        metadata: { expectedPaymentsCount, actualPaymentsCount },
+        thresholdValue: 1,
+      });
+      return false;
+    }
+
+    this.logger.log(`Restore verification passed: ${actualPaymentsCount} payments`);
+    return true;
+  }
+
   /** Called by CronJobService on failure — raises an admin alert. */
   async onBackupFailed(error: Error): Promise<void> {
     await this.alertService.raise({
