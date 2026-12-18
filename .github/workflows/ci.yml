@@ -46,6 +46,8 @@ jobs:
       - run: npm ci
       - name: Run latest migration
         run: npm run migration:run
+      - name: Check migration rollback
+        run: pnpm migration:rollback:check
       - name: Capture schema state (before rollback)
         run: |
           pg_dump --schema-only --no-owner --no-privileges "$DATABASE_URL" \
