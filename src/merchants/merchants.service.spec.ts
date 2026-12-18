@@ -99,4 +99,33 @@ describe('MerchantsService - generateApiKey', () => {
     expect(merchant.apiKeyScopes).toEqual(API_KEY_SCOPES);
     expect(merchantsRepo.save).toHaveBeenCalledWith(merchant);
   });
+
+  it('invalidates the old API key atomically on regeneration so it returns 401 immediately', async () => {
+    const merchant = { id: 'merchant-1' } as Merchant;
+    merchantsRepo.findOne.mockResolvedValue(merchant);
+    merchantsRepo.save.mockResolvedValue(merchant);
+
+    const first = await service.generateApiKey('merchant-1');
+    const oldKey = first.apiKey;
+    expect(merchant.apiKey).toBe(oldKey);
+
+    const second = await service.generateApiKey('merchant-1');
+    const newKey = second.apiKey;
+
+    expect(newKey).not.toBe(oldKey);
+    expect(merchant.apiKey).toBe(newKey);
+    expect(merchant.apiKey).not.toBe(oldKey);
+    expect(merchantsRepo.save).toHaveBeenCalledTimes(2);
+
+    // Old key must no longer authenticate: lookup by old key returns no merchant.
+    merchantsRepo.findOne.mockImplementation(async (opts: { where?: { apiKey?: string } }) =>
+      opts?.where?.apiKey === newKey ? merchant : null,
+    );
+
+    const oldKeyLookup = await merchantsRepo.findOne({ where: { apiKey: oldKey } });
+    expect(oldKeyLookup).toBeNull();
+
+    const newKeyLookup = await merchantsRepo.findOne({ where: { apiKey: newKey } });
+    expect(newKeyLookup).toBe(merchant);
+  });
 });

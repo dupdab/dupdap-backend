@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Query, UseGuards, Request, Body, HttpCode, HttpStatus, Param, Header, Headers, Req, ParseUUIDPipe } from '@nestjs/common';
+import { Controller, Get, Post, Query, UseGuards, Request, Body, HttpCode, HttpStatus, Param, Header, Headers, Req, ParseUUIDPipe, Res } from '@nestjs/common';
 import {
   ApiTags,
   ApiBearerAuth,
@@ -10,6 +10,7 @@ import {
   ApiHeader,
   ApiSecurity,
   ApiParam,
+  ApiQuery,
 } from '@nestjs/swagger';
 import { SettlementsService, PartnerCallbackPayload } from './settlements.service';
 import { JwtAuthGuard } from '../auth/guards/jwt.guard';
@@ -28,12 +29,19 @@ export class SettlementsController {
   @Get()
   @Scopes('settlements:read')
   @ApiOperation({ summary: 'List settlements' })
+  @ApiQuery({ name: 'cursor', required: false, description: 'Opaque cursor token for keyset pagination (preferred)' })
+  @ApiQuery({ name: 'page', required: false, deprecated: true, description: 'Deprecated: use cursor instead' })
+  @ApiQuery({ name: 'limit', required: false, deprecated: true, description: 'Deprecated: use cursor instead' })
   @ApiOkResponse({ description: 'Paginated settlements' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
   @ApiForbiddenResponse({ description: 'API key missing settlements:read scope' })
   @ApiResponse({ status: 500, description: 'Internal server error' })
-  findAll(@Request() req: { user: { merchantId: string } }, @Query() pagination: PaginationDto) {
-    return this.settlementsService.findAll(req.user.merchantId, pagination.page, pagination.limit);
+  findAll(
+    @Request() req: { user: { merchantId: string } },
+    @Query() pagination: PaginationDto,
+    @Query('cursor') cursor?: string,
+  ) {
+    return this.settlementsService.findAll(req.user.merchantId, pagination.page, pagination.limit, cursor);
   }
 
   @Get('export')
@@ -46,6 +54,27 @@ export class SettlementsController {
   @ApiResponse({ status: 500, description: 'Internal server error' })
   exportCsv(@Request() req: { user: { merchantId: string } }) {
     return this.settlementsService.exportCsvForMerchant(req.user.merchantId);
+  }
+
+  @Get(':id/pdf')
+  @Scopes('settlements:read')
+  @Header('Content-Type', 'application/pdf')
+  @ApiOperation({ summary: 'Download settlement statement as PDF' })
+  @ApiParam({ name: 'id', description: 'Settlement UUID' })
+  @ApiOkResponse({ description: 'PDF settlement statement' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
+  @ApiForbiddenResponse({ description: 'API key missing settlements:read scope' })
+  @ApiResponse({ status: 404, description: 'Settlement not found' })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  async exportPdf(
+    @Request() req: { user: { merchantId: string } },
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: { setHeader: (name: string, value: string) => void; send: (body: Buffer) => void },
+  ) {
+    const pdf = await this.settlementsService.exportPdfForMerchant(req.user.merchantId, id);
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="settlement-${id}.pdf"`);
+    res.send(pdf);
   }
 
   @Get(':id/fee-breakdown')

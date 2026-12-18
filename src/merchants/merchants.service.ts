@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
@@ -15,6 +15,9 @@ import { isValidIpOrCidr } from '../security/ip-allowlist.guard';
 
 /** Maximum allowed API key lifetime in milliseconds (365 days). */
 const MAX_EXPIRY_MS = 365 * 24 * 60 * 60 * 1000;
+
+/** E.164 phone format: +[country code][number], 7–15 digits total. */
+const E164_PHONE_REGEX = /^\+[1-9]\d{6,14}$/;
 
 @Injectable()
 export class MerchantsService {
@@ -207,97 +210,4 @@ export class MerchantsService {
 
     await this.auditLogRepo.save({
       actor: adminId,
-      action: 'api_key_expiry_extended',
-      resourceType: 'merchant',
-      resourceId: merchantId,
-      details: {
-        previousExpiresAt: previousExpiresAt?.toISOString() ?? null,
-        newExpiresAt: newExpiresAt.toISOString(),
-      },
-    });
-
-    return merchant;
-  }
-
-  /**
-   * Merchant profile response (#838). Serialized through class-transformer so
-   * `@Exclude()` fields (totpSecret, passwordHash, apiKeyHash, …) are stripped
-   * even when no global ClassSerializerInterceptor is registered.
-   */
-  async getProfile(id: string): Promise<Record<string, unknown>> {
-    const merchant = await this.findOne(id);
-    return instanceToPlain(merchant);
-  }
-
-  async updateMerchantFee(
-    merchantId: string,
-    customFeeRate: number | null,
-  ): Promise<Merchant> {
-    const merchant = await this.merchantsRepo.findOne({ where: { id: merchantId } });
-    if (!merchant) {
-      throw new NotFoundException('Merchant not found');
-    }
-
-    merchant.customFeeRate = customFeeRate != null ? String(customFeeRate) : null;
-    const updated = await this.merchantsRepo.save(merchant);
-    await this.cache.del(this.activeMerchantCountCacheKey);
-    return updated;
-  }
-
-  /**
-   * Admin operation: update a merchant's per-transaction and daily USD limits (#500).
-   * Writes an audit log entry with the previous and new values.
-   */
-  async updateTransactionLimits(
-    merchantId: string,
-    dto: UpdateTransactionLimitsDto,
-    adminId: string,
-  ): Promise<Merchant> {
-    const merchant = await this.findOne(merchantId);
-    const previous = {
-      singleTransactionLimitUsd: merchant.singleTransactionLimitUsd,
-      dailyLimitUsd: merchant.dailyLimitUsd,
-    };
-
-    if (dto.singleTransactionLimitUsd !== undefined) {
-      merchant.singleTransactionLimitUsd = String(dto.singleTransactionLimitUsd);
-    }
-    if (dto.dailyLimitUsd !== undefined) {
-      merchant.dailyLimitUsd = String(dto.dailyLimitUsd);
-    }
-    if (new Big(merchant.singleTransactionLimitUsd).gt(merchant.dailyLimitUsd)) {
-      throw new BadRequestException('singleTransactionLimitUsd must not exceed dailyLimitUsd');
-    }
-
-    const updated = await this.merchantsRepo.save(merchant);
-
-    await this.auditLogRepo.save({
-      actor: adminId,
-      action: 'merchant_transaction_limits_updated',
-      resourceType: 'merchant',
-      resourceId: merchantId,
-      details: {
-        previous,
-        singleTransactionLimitUsd: updated.singleTransactionLimitUsd,
-        dailyLimitUsd: updated.dailyLimitUsd,
-      },
-    });
-
-    return updated;
-  }
-
-  async verifyMerchant(id: string): Promise<Merchant> {
-    const merchant = await this.findOne(id);
-    merchant.status = MerchantStatus.ACTIVE;
-    return this.merchantsRepo.save(merchant);
-  }
-
-  async updateSettlementPreference(
-    id: string,
-    settlementFrequency: SettlementFrequency,
-  ): Promise<Merchant> {
-    const merchant = await this.findOne(id);
-    merchant.settlementFrequency = settlementFrequency;
-    return this.merchantsRepo.save(merchant);
-  }
-}
+      action: 'api_k
