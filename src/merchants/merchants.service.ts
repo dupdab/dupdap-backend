@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import * as bcrypt from 'bcrypt';
@@ -15,6 +15,9 @@ import { isValidIpOrCidr } from '../security/ip-allowlist.guard';
 
 /** Maximum allowed API key lifetime in milliseconds (365 days). */
 const MAX_EXPIRY_MS = 365 * 24 * 60 * 60 * 1000;
+
+/** E.164 phone format: +[country code][number], 7–15 digits total. */
+const E164_PHONE_REGEX = /^\+[1-9]\d{6,14}$/;
 
 @Injectable()
 export class MerchantsService {
@@ -208,5 +211,3 @@ export class MerchantsService {
     await this.auditLogRepo.save({
       actor: adminId,
       action: 'api_k
-
-/* … truncated 3004 chars — edit only what you need near the top … */
