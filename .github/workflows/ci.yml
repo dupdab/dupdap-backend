@@ -19,6 +19,31 @@ jobs:
       - run: npm run lint
       - run: npm run build
 
+  soroban-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - name: Start mock Soroban RPC server
+        run: |
+          node -e "const http=require('http');const s=http.createServer((req,res)=>{res.setHeader('content-type','application/json');res.end(JSON.stringify({jsonrpc:'2.0',id:1,result:{events:[]}}));});s.listen(8000,()=>console.log('mock soroban rpc on :8000'));" &
+          echo "MOCK_SOROBAN_RPC_URL=http://localhost:8000" >> "$GITHUB_ENV"
+          for i in $(seq 1 30); do
+            if curl -sf -X POST -H 'content-type: application/json' -d '{"jsonrpc":"2.0","id":1,"method":"getEvents","params":[]}' http://localhost:8000 >/dev/null; then
+              echo "Mock Soroban RPC is ready"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::Mock Soroban RPC server failed to start"
+          exit 1
+      - name: Run Soroban event path integration tests
+        run: npm test -- --runInBand --testPathPattern='(payments|soroban-monitor)\.integration-spec\.ts$'
+
   mutation-testing:
     runs-on: ubuntu-latest
     if: github.event_name == 'pull_request'
