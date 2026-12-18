@@ -14,6 +14,7 @@ import { StellarModule } from '../stellar/stellar.module';
 import { AnalyticsModule } from '../analytics/analytics.module';
 import { CronModule } from '../cron/cron.module';
 import { RetryModule } from '../retry/retry.module';
+import { SettlementPdfService } from './settlement-pdf.service';
 
 @Module({
   imports: [
@@ -29,7 +30,7 @@ import { RetryModule } from '../retry/retry.module';
     RetryModule,
   ],
   controllers: [AdminSettlementsController],
-  providers: [SettlementsService],
-  exports: [SettlementsService],
+  providers: [SettlementsService, SettlementPdfService],
+  exports: [SettlementsService, SettlementPdfService],
 })
 export class SettlementsModule {}
