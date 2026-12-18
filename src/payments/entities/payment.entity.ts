@@ -110,6 +110,11 @@ export class Payment {
   @Column({ type: 'decimal', precision: 18, scale: 6, nullable: true, transformer: numericColumnTransformer })
   feeUsd: string | null;
 
+  /** Fee rate (as a decimal fraction) captured when the payment was quoted/created.
+   *  Settlement uses this snapshot so fee-config changes do not alter quoted amounts. */
+  @Column({ type: 'decimal', precision: 10, scale: 6, nullable: true, transformer: numericColumnTransformer })
+  feeRateAtCreation: string | null;
+
   @Column({ type: 'decimal', precision: 18, scale: 6, nullable: true, transformer: numericColumnTransformer })
   settlementAmountFiat: string | null;
 
