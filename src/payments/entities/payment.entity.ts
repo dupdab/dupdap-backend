@@ -15,9 +15,6 @@ import { Merchant } from '../../merchants/entities/merchant.entity';
 import { Settlement } from '../../settlements/entities/settlement.entity';
 import { numericColumnTransformer } from '../../database/numeric-column.transformer';
 import { encryptedColumnTransformer } from '../../security/encrypted-column.transformer';
-@Index(['status', 'expiresAt'])
-@Index('UQ_payments_stellar_mem
-
 export enum PaymentStatus {
   PENDING = 'pending',
   CONFIRMED = 'confirmed',
