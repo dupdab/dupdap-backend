@@ -19,6 +19,8 @@ const RUNTIME_CONFIG_SCHEMA: Record<string, RuntimeConfigSchemaEntry> = {
   'backup.retentionDays': { type: 'number', default: 30 },
 };
 
+const DEFAULT_RUNTIME_CONFIG_LIMIT = 50;
+
 @Injectable()
 export class AdminService implements OnModuleInit {
   private readonly logger = new Logger(AdminService.name);
@@ -72,6 +74,45 @@ export class AdminService implements OnModuleInit {
     }
 
     return { valid: invalidKeys.length === 0, invalidKeys, values };
+  }
+
+  /**
+   * Returns a paginated view of runtime config keys, optionally filtered by
+   * key prefix. Includes the total count of matching keys.
+   */
+  getRuntimeConfig(options: {
+    page?: number;
+    limit?: number;
+    prefix?: string;
+  } = {}): {
+    items: Array<{ key: string; value: string | number | boolean }>;
+    total: number;
+    page: number;
+    limit: number;
+  } {
+    const page = Math.max(1, Math.floor(options.page ?? 1));
+    const limit = Math.max(
+      1,
+      Math.floor(options.limit ?? DEFAULT_RUNTIME_CONFIG_LIMIT),
+    );
+    const prefix = options.prefix;
+
+    const allEntries = Object.entries(RUNTIME_CONFIG_SCHEMA)
+      .filter(([key]) => (prefix ? key.startsWith(prefix) : true))
+      .map(([key, schema]) => {
+        const raw = process.env[key];
+        const parsed =
+          raw === undefined || raw === ''
+            ? schema.default
+            : this.parseRuntimeConfigValue(raw, schema.type) ?? schema.default;
+        return { key, value: parsed };
+      });
+
+    const total = allEntries.length;
+    const start = (page - 1) * limit;
+    const items = allEntries.slice(start, start + limit);
+
+    return { items, total, page, limit };
   }
 
   private parseRuntimeConfigValue(
