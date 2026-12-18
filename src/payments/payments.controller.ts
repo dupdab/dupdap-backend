@@ -179,67 +179,61 @@ export class PaymentsController {
 
   @Get('stats')
   @Scopes('payments:read')
-  @ApiOperation({ summary: 'Payment statistics' })
+  @ApiOperation({
+    summary: 'Payment statistics',
+    description:
+      'Returns aggregated payment stats. Optionally filter by an ISO 8601 date range ' +
+      'using dateFrom and dateTo; when omitted, all-time stats are returned.',
+  })
+  @ApiQuery({
+    name: 'dateFrom',
+    required: false,
+    type: String,
+    description: 'Start of date range (ISO 8601, inclusive)',
+    example: '2024-01-01T00:00:00.000Z',
+  })
+  @ApiQuery({
+    name: 'dateTo',
+    required: false,
+    type: String,
+    description: 'End of date range (ISO 8601, inclusive)',
+    example: '2024-12-31T23:59:59.999Z',
+  })
   @ApiOkResponse({ type: PaymentStatsDto, isArray: true, description: 'Aggregated stats' })
   @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
   @ApiForbiddenResponse({ description: 'API key missing payments:read scope' })
+  @ApiBadRequestResponse({ description: 'Invalid date range parameters' })
   @ApiResponse({ status: 500, description: 'Internal server error' })
-  getStats(@Request() req: { user: { merchantId: string } }) {
-    return this.paymentsService.getStats(req.user.merchantId);
+  getStats(
+    @Request() req: { user: { merchantId: string } },
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+  ) {
+    const parseDate = (value: string | undefined, field: string): Date | undefined => {
+      if (value === undefined || value === '') {
+        return undefined;
+      }
+      const parsed = new Date(value);
+      if (Number.isNaN(parsed.getTime())) {
+        throw new BadRequestException(`${field} must be a valid ISO 8601 date`);
+      }
+      return parsed;
+    };
+
+    const from = parseDate(dateFrom, 'dateFrom');
+    const to = parseDate(dateTo, 'dateTo');
+
+    if (from && to && from.getTime() > to.getTime()) {
+      throw new BadRequestException('dateFrom must be earlier than or equal to dateTo');
+    }
+
+    return this.paymentsService.getStats(req.user.merchantId, from, to);
   }
 
   @Get(':id/history')
   @Scopes('payments:read')
   @ApiOperation({ summary: 'Get immutable payment status history' })
   @ApiParam({ name: 'id', description: 'Payment UUID' })
-  @ApiOkResponse({ description: 'Event log ordered by timestamp' })
-  @ApiNotFoundResponse({ description: 'Payment not found' })
-  getHistory(@Request() req: { user: { merchantId: string } }, @Param('id', ParseUUIDPipe) id: string) {
-    return this.paymentsService.getHistory(id, req.user.merchantId);
-  }
+  @ApiOkResponse({ description: 'Event log ordered b
 
-  @Get(':id')
-  @Scopes('payments:read')
-  @UseInterceptors(ClassSerializerInterceptor)
-  @ApiOperation({ summary: 'Get payment by ID' })
-  @ApiParam({ name: 'id', description: 'Payment UUID' })
-  @ApiOkResponse({ description: 'Payment detail' })
-  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
-  @ApiForbiddenResponse({ description: 'API key missing payments:read scope' })
-  @ApiNotFoundResponse({ description: 'Payment not found' })
-  @ApiResponse({ status: 500, description: 'Internal server error' })
-  findOne(@Request() req: { user: { merchantId: string } }, @Param('id', ParseUUIDPipe) id: string) {
-    return this.paymentsService.findOne(id, req.user.merchantId);
-  }
-
-  @Get(':id/receipt')
-  @Scopes('payments:read')
-  @ApiOperation({
-    summary: 'Download an HTML receipt for a payment',
-    description:
-      'Returns a printable HTML receipt containing the payment ID, amount, date, merchant name and status.',
-  })
-  @ApiParam({ name: 'id', description: 'Payment UUID' })
-  @ApiOkResponse({ description: 'HTML receipt', content: { 'text/html': {} } })
-  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
-  @ApiForbiddenResponse({ description: 'API key missing payments:read scope' })
-  @ApiNotFoundResponse({ description: 'Payment not found' })
-  @ApiResponse({ status: 500, description: 'Internal server error' })
-  async receipt(
-    @Request() req: { user: { merchantId: string } },
-    @Param('id', ParseUUIDPipe) id: string,
-    @Res() res: Response,
-  ) {
-    const payment = await this.paymentsService.findOne(id, req.user.merchantId);
-    const merchantName = payment?.merchant?.businessName ?? payment?.merchantId ?? 'Unknown merchant';
-    const amount = payment?.amountUsd ?? '0';
-    const date = payment?.createdAt ? new Date(payment.createdAt).toISOString() : '';
-    const status = payment?.status ?? 'unknown';
-    const escape = (value: unknown) =>
-      String(value ?? '').replace(/[&<>"']/g, (c) =>
-        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string,
-      );
-    const html = `<!DOCTYPE html>
-<html lang="en"
-
-/* … truncated 72 chars — edit only what you need near the top … */
+/* … truncated 2476 chars — edit only what you need near the top … */
