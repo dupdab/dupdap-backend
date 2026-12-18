@@ -1,10 +1,12 @@
-import { IsNumber, IsPositive, IsString, IsOptional, IsEmail, IsIP, IsObject, Max, MaxLength, Min } from 'class-validator';
+import { IsNumber, IsPositive, IsString, IsOptional, IsEmail, IsIP, IsObject, Max, MaxLength, Min, IsInt } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { MaxJsonSize } from '../../common/decorators/max-json-size.decorator';
 
 const MAX_AMOUNT_USD = 1_000_000;
 const MAX_METADATA_BYTES = 4096;
+const MIN_EXPIRES_IN_MINUTES = 1;
+const MAX_EXPIRES_IN_MINUTES = 1440;
 
 export class CreatePaymentDto {
   @ApiPropertyOptional({ example: 'PAY-payroll-001' })
@@ -54,4 +56,14 @@ export class CreatePaymentDto {
   @IsPositive()
   @Max(1440)
   expiryMinutes?: number;
+
+  @ApiPropertyOptional({
+    example: 60,
+    description: `Payment expiry in minutes (${MIN_EXPIRES_IN_MINUTES}-${MAX_EXPIRES_IN_MINUTES}, default 1440)`,
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(MIN_EXPIRES_IN_MINUTES)
+  @Max(MAX_EXPIRES_IN_MINUTES)
+  expiresInMinutes?: number;
 }
