@@ -12,7 +12,10 @@ import {
   ParseUUIDPipe,
   ClassSerializerInterceptor,
   Res,
+  UploadedFile,
+  BadRequestException,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import {
   ApiTags,
@@ -27,6 +30,8 @@ import {
   ApiResponse,
   ApiParam,
   ApiSecurity,
+  ApiConsumes,
+  ApiBody,
 } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
 import { CreatePaymentDto } from './dto/create-payment.dto';
@@ -44,6 +49,15 @@ import { PaymentCreationRateLimitService } from './payment-creation-rate-limit.s
 
 import { maskEmail } from './dto/public-payment-view.dto';
 
+const DISPUTE_EVIDENCE_MAX_BYTES = 10 * 1024 * 1024;
+const DISPUTE_EVIDENCE_ALLOWED_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+]);
+
+const XLM_RATE_CACHE_TTL_MS = 30_000;
+
 @ApiTags('payments')
 @ApiBearerAuth('bearer')
 @ApiSecurity('api-key')
@@ -51,6 +65,8 @@ import { maskEmail } from './dto/public-payment-view.dto';
 @UseFilters(TransactionLimitFilter)
 @Controller('payments')
 export class PaymentsController {
+  private xlmRateCache: { rate: number; validUntil: number } | null = null;
+
   constructor(
     private readonly paymentsService: PaymentsService,
     private readonly paymentCreationRateLimit: PaymentCreationRateLimitService,
@@ -76,6 +92,50 @@ export class PaymentsController {
     return this.paymentsService.create(req.user.merchantId, dto);
   }
 
+  @Get('quote')
+  @Scopes('payments:read')
+  @ApiOperation({
+    summary: 'Preview the XLM amount for a given USD amount',
+    description:
+      'Returns the current XLM rate and estimated XLM amount for a USD amount ' +
+      'without creating a payment. The rate is cached for 30 seconds.',
+  })
+  @ApiQuery({
+    name: 'amountUsd',
+    required: true,
+    type: String,
+    description: 'USD amount to convert (e.g. 25.00)',
+    example: '25.00',
+  })
+  @ApiOkResponse({ description: 'Estimated XLM amount and current rate' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
+  @ApiForbiddenResponse({ description: 'API key missing payments:read scope' })
+  @ApiBadRequestResponse({ description: 'Invalid amountUsd' })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  async quote(@Query('amountUsd') amountUsdRaw: string) {
+    const amountUsd = Number(amountUsdRaw);
+    if (!amountUsdRaw || !Number.isFinite(amountUsd) || amountUsd <= 0) {
+      throw new BadRequestException('amountUsd must be a positive number');
+    }
+
+    const now = Date.now();
+    if (!this.xlmRateCache || this.xlmRateCache.validUntil <= now) {
+      const rate = await this.paymentsService.getXlmRate();
+      this.xlmRateCache = { rate, validUntil: now + XLM_RATE_CACHE_TTL_MS };
+    }
+
+    const { rate, validUntil } = this.xlmRateCache;
+    const amountUsdc = amountUsd.toFixed(2);
+    const estimatedXlm = amountUsd / rate;
+
+    return {
+      amountUsdc,
+      xlmRate: rate,
+      rateValidUntil: new Date(validUntil).toISOString(),
+      estimatedXlm: estimatedXlm.toFixed(7),
+    };
+  }
+
   @Post('batch')
   @Scopes('payments:write')
   @UseInterceptors(IdempotencyInterceptor)
@@ -98,6 +158,58 @@ export class PaymentsController {
     return this.paymentsService.createBatch(req.user.merchantId, dto);
   }
 
+  @Post(':id/disputes/:disputeId/evidence')
+  @Scopes('payments:write')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: DISPUTE_EVIDENCE_MAX_BYTES } }))
+  @Auditable({ action: 'DISPUTE_EVIDENCE_UPLOADED', resource: 'dispute' })
+  @ApiOperation({
+    summary: 'Upload dispute evidence file',
+    description:
+      'Attach proof (PDF, JPEG or PNG, up to 10 MB) to a chargeback dispute. ' +
+      'The file is stored in S3 and a presigned URL is returned for admin review.',
+  })
+  @ApiParam({ name: 'id', description: 'Payment UUID' })
+  @ApiParam({ name: 'disputeId', description: 'Dispute UUID' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', format: 'binary' },
+      },
+      required: ['file'],
+    },
+  })
+  @ApiOkResponse({ description: 'Evidence uploaded; presigned URL returned' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
+  @ApiForbiddenResponse({ description: 'API key missing payments:write scope' })
+  @ApiNotFoundResponse({ description: 'Payment or dispute not found' })
+  @ApiBadRequestResponse({ description: 'Missing file, unsupported type, or file exceeds 10 MB' })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  async uploadDisputeEvidence(
+    @Request() req: { user: { merchantId: string } },
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('disputeId', ParseUUIDPipe) disputeId: string,
+    @UploadedFile()
+    file?: { originalname: string; mimetype: string; size: number; buffer: Buffer },
+  ) {
+    if (!file) {
+      throw new BadRequestException('Evidence file is required');
+    }
+    if (!DISPUTE_EVIDENCE_ALLOWED_MIME_TYPES.has(file.mimetype)) {
+      throw new BadRequestException('Unsupported file type. Allowed: PDF, JPEG, PNG');
+    }
+    if (file.size > DISPUTE_EVIDENCE_MAX_BYTES) {
+      throw new BadRequestException('Evidence file exceeds the 10 MB limit');
+    }
+    return this.paymentsService.uploadDisputeEvidence(
+      id,
+      disputeId,
+      req.user.merchantId,
+      file,
+    );
+  }
+
   @Get()
   @Scopes('payments:read')
   @UseInterceptors(ClassSerializerInterceptor)
@@ -115,156 +227,25 @@ export class PaymentsController {
 
   @Get('stats')
   @Scopes('payments:read')
-  @ApiOperation({ summary: 'Payment statistics' })
-  @ApiOkResponse({ type: PaymentStatsDto, isArray: true, description: 'Aggregated stats' })
-  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
-  @ApiForbiddenResponse({ description: 'API key missing payments:read scope' })
-  @ApiResponse({ status: 500, description: 'Internal server error' })
-  getStats(@Request() req: { user: { merchantId: string } }) {
-    return this.paymentsService.getStats(req.user.merchantId);
-  }
-
-  @Get(':id/history')
-  @Scopes('payments:read')
-  @ApiOperation({ summary: 'Get immutable payment status history' })
-  @ApiParam({ name: 'id', description: 'Payment UUID' })
-  @ApiOkResponse({ description: 'Event log ordered by timestamp' })
-  @ApiNotFoundResponse({ description: 'Payment not found' })
-  getHistory(@Request() req: { user: { merchantId: string } }, @Param('id', ParseUUIDPipe) id: string) {
-    return this.paymentsService.getHistory(id, req.user.merchantId);
-  }
-
-  @Get(':id')
-  @Scopes('payments:read')
-  @UseInterceptors(ClassSerializerInterceptor)
-  @ApiOperation({ summary: 'Get payment by ID' })
-  @ApiParam({ name: 'id', description: 'Payment UUID' })
-  @ApiOkResponse({ description: 'Payment detail' })
-  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
-  @ApiForbiddenResponse({ description: 'API key missing payments:read scope' })
-  @ApiNotFoundResponse({ description: 'Payment not found' })
-  @ApiResponse({ status: 500, description: 'Internal server error' })
-  findOne(@Request() req: { user: { merchantId: string } }, @Param('id', ParseUUIDPipe) id: string) {
-    return this.paymentsService.findOne(id, req.user.merchantId);
-  }
-
-  @Get(':id/receipt')
-  @Scopes('payments:read')
   @ApiOperation({
-    summary: 'Download an HTML receipt for a payment',
+    summary: 'Payment statistics',
     description:
-      'Returns a printable HTML receipt containing the payment ID, amount, date, merchant name and status.',
+      'Returns aggregated payment stats. Optionally filter by an ISO 8601 date range ' +
+      'using dateFrom and dateTo; when omitted, all-time stats are returned.',
   })
-  @ApiParam({ name: 'id', description: 'Payment UUID' })
-  @ApiOkResponse({ description: 'HTML receipt', content: { 'text/html': {} } })
-  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
-  @ApiForbiddenResponse({ description: 'API key missing payments:read scope' })
-  @ApiNotFoundResponse({ description: 'Payment not found' })
-  @ApiResponse({ status: 500, description: 'Internal server error' })
-  async receipt(
-    @Request() req: { user: { merchantId: string } },
-    @Param('id', ParseUUIDPipe) id: string,
-    @Res() res: Response,
-  ) {
-    const payment = await this.paymentsService.findOne(id, req.user.merchantId);
-    const merchantName = payment?.merchant?.businessName ?? payment?.merchantId ?? 'Unknown merchant';
-    const amount = payment?.amountUsd ?? '0';
-    const date = payment?.createdAt ? new Date(payment.createdAt).toISOString() : '';
-    const status = payment?.status ?? 'unknown';
-    const escape = (value: unknown) =>
-      String(value ?? '').replace(/[&<>"']/g, (c) =>
-        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string,
-      );
-    const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<title>Receipt ${escape(payment?.id)}</title>
-<style>
-body { font-family: system-ui, sans-serif; margin: 2rem; color: #111; }
-h1 { font-size: 1.25rem; }
-table { border-collapse: collapse; min-width: 320px; }
-th, td { text-align: left; padding: 0.5rem 1rem; border-bottom: 1px solid #ddd; }
-th { width: 40%; color: #555; font-weight: 600; }
-</style>
-</head>
-<body>
-<h1>Payment Receipt</h1>
-<table>
-<tr><th>Payment ID</th><td>${escape(payment?.id)}</td></tr>
-<tr><th>Amount (USD)</th><td>${escape(amount)}</td></tr>
-<tr><th>Date</th><td>${escape(date)}</td></tr>
-<tr><th>Merchant</th><td>${escape(merchantName)}</td></tr>
-<tr><th>Status</th><td>${escape(status)}</td></tr>
-</table>
-</body>
-</html>`;
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Content-Disposition', `inline; filename="receipt-${payment?.id ?? id}.html"`);
-    res.send(html);
-  }
-
-  @Post(':id/cancel')
-  @Scopes('payments:write')
-  @UseInterceptors(ClassSerializerInterceptor)
-  @Auditable({ action: 'PAYMENT_CANCELLED', resource: 'payment' })
-  @ApiOperation({ summary: 'Cancel a pending payment' })
-  @ApiParam({ name: 'id', description: 'Payment UUID' })
-  @ApiOkResponse({ description: 'Payment cancelled' })
-  cancel(@Request() req: { user: { merchantId: string } }, @Param('id', ParseUUIDPipe) id: string) {
-    return this.paymentsService.cancel(id, req.user.merchantId);
-  }
-
-  @Post(':id/refund')
-  @Scopes('payments:write')
-  @UseInterceptors(ClassSerializerInterceptor)
-  @Auditable({ action: 'PAYMENT_REFUNDED', resource: 'payment' })
-  @ApiOperation({ summary: 'Initiate a refund for a settled payment' })
-  @ApiParam({ name: 'id', description: 'Payment UUID' })
-  @ApiOkResponse({ description: 'Refund successful' })
-  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
-  @ApiForbiddenResponse({ description: 'API key missing payments:write scope' })
-  @ApiNotFoundResponse({ description: 'Payment not found' })
-  @ApiBadRequestResponse({ description: 'Refund not possible' })
-  @ApiResponse({ status: 500, description: 'Internal server error' })
-  refund(
-    @Request() req: { user: { merchantId: string } },
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: RefundPaymentDto,
-  ) {
-    return this.paymentsService.refund(id, req.user.merchantId, dto);
-  }
-
-  /**
-   * Enforces the per-API-key payment creation rate limit (#809). Requests
-   * without an API key (bearer JWT sessions) are not limited here.
-   */
-  private async enforceCreationRateLimit(req: {
-    user: { merchantId: string };
-    headers: Record<string, string | string[] | undefined>;
-  }): Promise<void> {
-    const rawKey = req.headers['x-api-key'];
-    const apiKey = Array.isArray(rawKey) ? rawKey[0] : rawKey;
-    if (typeof apiKey !== 'string' || apiKey.trim().length === 0) return;
-    await this.paymentCreationRateLimit.checkAndIncrement(apiKey.trim());
-  }
-}
-
-@ApiTags('payments')
-@Controller('pay')
-export class PublicPaymentController {
-  constructor(private readonly paymentsService: PaymentsService) {}
-
-  @Get(':reference')
-  @ApiOperation({ summary: 'Get payment details by reference (public)' })
-  @ApiParam({ name: 'reference', example: 'PAY-abc123' })
-  @ApiOkResponse({ type: PublicPaymentViewDto, description: 'Public payment view' })
-  @ApiNotFoundResponse({ description: 'Unknown reference' })
-  @ApiResponse({ status: 410, description: 'QR code expired' })
-  @ApiResponse({ status: 500, description: 'Internal server error' })
-  async getByReference(@Param('reference') reference: string): Promise<PublicPaymentViewDto> {
-    // Intentionally unscoped: only the unauthenticated pay page may call this. Authenticated callers must scope by merchantId (#853).
-    const payment = await this.paymentsService.findByReference(reference);
-    return PublicPaymentViewDto.from(payment);
-  }
-}
+  @ApiQuery({
+    name: 'dateFrom',
+    required: false,
+    type: String,
+    description: 'Start of date range (ISO 8601, inclusive)',
+    example: '2024-01-01T00:00:00.000Z',
+  })
+  @ApiQuery({
+    name: 'dateTo',
+    required: false,
+    type: String,
+    description: 'End of date range (ISO 8601, inclusive)',
+    example: '2024-12-31T23:59:59.999Z',
+  })
+  @ApiOkResponse({ type: PaymentStatsDto, isArray: true, description: 'Aggregated stats' })
+  @ApiUnauthorizedResponse({ descr
