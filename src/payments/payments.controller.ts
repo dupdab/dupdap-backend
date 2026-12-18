@@ -56,6 +56,8 @@ const DISPUTE_EVIDENCE_ALLOWED_MIME_TYPES = new Set([
   'image/png',
 ]);
 
+const XLM_RATE_CACHE_TTL_MS = 30_000;
+
 @ApiTags('payments')
 @ApiBearerAuth('bearer')
 @ApiSecurity('api-key')
@@ -63,6 +65,8 @@ const DISPUTE_EVIDENCE_ALLOWED_MIME_TYPES = new Set([
 @UseFilters(TransactionLimitFilter)
 @Controller('payments')
 export class PaymentsController {
+  private xlmRateCache: { rate: number; validUntil: number } | null = null;
+
   constructor(
     private readonly paymentsService: PaymentsService,
     private readonly paymentCreationRateLimit: PaymentCreationRateLimitService,
@@ -86,6 +90,50 @@ export class PaymentsController {
   ) {
     await this.enforceCreationRateLimit(req);
     return this.paymentsService.create(req.user.merchantId, dto);
+  }
+
+  @Get('quote')
+  @Scopes('payments:read')
+  @ApiOperation({
+    summary: 'Preview the XLM amount for a given USD amount',
+    description:
+      'Returns the current XLM rate and estimated XLM amount for a USD amount ' +
+      'without creating a payment. The rate is cached for 30 seconds.',
+  })
+  @ApiQuery({
+    name: 'amountUsd',
+    required: true,
+    type: String,
+    description: 'USD amount to convert (e.g. 25.00)',
+    example: '25.00',
+  })
+  @ApiOkResponse({ description: 'Estimated XLM amount and current rate' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
+  @ApiForbiddenResponse({ description: 'API key missing payments:read scope' })
+  @ApiBadRequestResponse({ description: 'Invalid amountUsd' })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  async quote(@Query('amountUsd') amountUsdRaw: string) {
+    const amountUsd = Number(amountUsdRaw);
+    if (!amountUsdRaw || !Number.isFinite(amountUsd) || amountUsd <= 0) {
+      throw new BadRequestException('amountUsd must be a positive number');
+    }
+
+    const now = Date.now();
+    if (!this.xlmRateCache || this.xlmRateCache.validUntil <= now) {
+      const rate = await this.paymentsService.getXlmRate();
+      this.xlmRateCache = { rate, validUntil: now + XLM_RATE_CACHE_TTL_MS };
+    }
+
+    const { rate, validUntil } = this.xlmRateCache;
+    const amountUsdc = amountUsd.toFixed(2);
+    const estimatedXlm = amountUsd / rate;
+
+    return {
+      amountUsdc,
+      xlmRate: rate,
+      rateValidUntil: new Date(validUntil).toISOString(),
+      estimatedXlm: estimatedXlm.toFixed(7),
+    };
   }
 
   @Post('batch')
@@ -200,40 +248,4 @@ export class PaymentsController {
     example: '2024-12-31T23:59:59.999Z',
   })
   @ApiOkResponse({ type: PaymentStatsDto, isArray: true, description: 'Aggregated stats' })
-  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
-  @ApiForbiddenResponse({ description: 'API key missing payments:read scope' })
-  @ApiBadRequestResponse({ description: 'Invalid date range parameters' })
-  @ApiResponse({ status: 500, description: 'Internal server error' })
-  getStats(
-    @Request() req: { user: { merchantId: string } },
-    @Query('dateFrom') dateFrom?: string,
-    @Query('dateTo') dateTo?: string,
-  ) {
-    const parseDate = (value: string | undefined, field: string): Date | undefined => {
-      if (value === undefined || value === '') {
-        return undefined;
-      }
-      const parsed = new Date(value);
-      if (Number.isNaN(parsed.getTime())) {
-        throw new BadRequestException(`${field} must be a valid ISO 8601 date`);
-      }
-      return parsed;
-    };
-
-    const from = parseDate(dateFrom, 'dateFrom');
-    const to = parseDate(dateTo, 'dateTo');
-
-    if (from && to && from.getTime() > to.getTime()) {
-      throw new BadRequestException('dateFrom must be earlier than or equal to dateTo');
-    }
-
-    return this.paymentsService.getStats(req.user.merchantId, from, to);
-  }
-
-  @Get(':id/history')
-  @Scopes('payments:read')
-  @ApiOperation({ summary: 'Get immutable payment status history' })
-  @ApiParam({ name: 'id', description: 'Payment UUID' })
-  @ApiOkResponse({ description: 'Event log ordered b
-
-/* … truncated 2476 chars — edit only what you need near the top … */
+  @ApiUnauthorizedResponse({ descr
