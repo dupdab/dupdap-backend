@@ -30,26 +30,49 @@ export class CronJobRegistry {
     this.setupJobs();
   }
 
+  private registerJob(name: string, fn: () => Promise<void>, schedule: string): void {
+    if (this.jobs.has(name)) {
+      throw new Error(`Duplicate cron job name: ${name}`);
+    }
+    this.jobs.set(name, fn);
+    this.schedules.set(name, schedule);
+  }
+
   private setupJobs(): void {
     if (this.notificationService) {
-      this.jobs.set('notification-purge', () => this.notificationService!.purgeOldNotifications());
-      this.schedules.set('notification-purge', '0 0 * * *');
+      this.registerJob(
+        'notification-purge',
+        () => this.notificationService!.purgeOldNotifications(),
+        '0 0 * * *',
+      );
     }
     if (this.sorobanIndexer) {
-      this.jobs.set('soroban-event-indexer', () => this.sorobanIndexer!.pollEvents());
-      this.schedules.set('soroban-event-indexer', '*/5 * * * *');
+      this.registerJob(
+        'soroban-event-indexer',
+        () => this.sorobanIndexer!.pollEvents(),
+        '*/5 * * * *',
+      );
     }
     if (this.settlementsService) {
-      this.jobs.set('batch-small-confirmed-payments', () => this.settlementsService!.batchSmallConfirmedPayments());
-      this.schedules.set('batch-small-confirmed-payments', '*/10 * * * *');
+      this.registerJob(
+        'batch-small-confirmed-payments',
+        () => this.settlementsService!.batchSmallConfirmedPayments(),
+        '*/10 * * * *',
+      );
     }
     if (this.uptimeHeartbeat) {
-      this.jobs.set('uptime-heartbeat', () => this.uptimeHeartbeat!.ping());
-      this.schedules.set('uptime-heartbeat', '* * * * *');
+      this.registerJob(
+        'uptime-heartbeat',
+        () => this.uptimeHeartbeat!.ping(),
+        '* * * * *',
+      );
     }
     if (this.queueMetrics) {
-      this.jobs.set('queue-metrics-check', () => this.queueMetrics!.checkThresholds());
-      this.schedules.set('queue-metrics-check', '*/5 * * * *');
+      this.registerJob(
+        'queue-metrics-check',
+        () => this.queueMetrics!.checkThresholds(),
+        '*/5 * * * *',
+      );
     }
   }
 

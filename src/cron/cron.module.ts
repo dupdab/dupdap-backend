@@ -26,7 +26,28 @@ const CRON_QUEUE = 'cron';
     EmailModule,
     BullModule.registerQueue({ name: CRON_QUEUE }),
   ],
-  providers: [CronJobService, CronJobRegistry, CronHealthProcessor, UptimeHeartbeatService, ApiKeyExpiryService],
+  providers: [
+    CronJobService,
+    {
+      provide: CronJobRegistry,
+      useFactory: () => {
+        const registry = new CronJobRegistry();
+        const originalRegister = registry.register.bind(registry);
+        const registeredNames = new Set<string>();
+        registry.register = ((name: string, ...args: unknown[]) => {
+          if (registeredNames.has(name)) {
+            throw new Error(`Duplicate cron job name: ${name}`);
+          }
+          registeredNames.add(name);
+          return originalRegister(name, ...args);
+        }) as typeof registry.register;
+        return registry;
+      },
+    },
+    CronHealthProcessor,
+    UptimeHeartbeatService,
+    ApiKeyExpiryService,
+  ],
   exports: [CronJobService, CronJobRegistry, ApiKeyExpiryService],
 })
 export class CronModule {}
