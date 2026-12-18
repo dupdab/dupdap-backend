@@ -12,7 +12,10 @@ import {
   ParseUUIDPipe,
   ClassSerializerInterceptor,
   Res,
+  UploadedFile,
+  BadRequestException,
 } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
 import {
   ApiTags,
@@ -27,6 +30,8 @@ import {
   ApiResponse,
   ApiParam,
   ApiSecurity,
+  ApiConsumes,
+  ApiBody,
 } from '@nestjs/swagger';
 import { PaymentsService } from './payments.service';
 import { CreatePaymentDto } from './dto/create-payment.dto';
@@ -43,6 +48,13 @@ import { TransactionLimitFilter } from './transaction-limit.filter';
 import { PaymentCreationRateLimitService } from './payment-creation-rate-limit.service';
 
 import { maskEmail } from './dto/public-payment-view.dto';
+
+const DISPUTE_EVIDENCE_MAX_BYTES = 10 * 1024 * 1024;
+const DISPUTE_EVIDENCE_ALLOWED_MIME_TYPES = new Set([
+  'application/pdf',
+  'image/jpeg',
+  'image/png',
+]);
 
 @ApiTags('payments')
 @ApiBearerAuth('bearer')
@@ -96,6 +108,58 @@ export class PaymentsController {
     @Body() dto: BatchCreatePaymentDto,
   ): Promise<BatchPaymentResultDto> {
     return this.paymentsService.createBatch(req.user.merchantId, dto);
+  }
+
+  @Post(':id/disputes/:disputeId/evidence')
+  @Scopes('payments:write')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: DISPUTE_EVIDENCE_MAX_BYTES } }))
+  @Auditable({ action: 'DISPUTE_EVIDENCE_UPLOADED', resource: 'dispute' })
+  @ApiOperation({
+    summary: 'Upload dispute evidence file',
+    description:
+      'Attach proof (PDF, JPEG or PNG, up to 10 MB) to a chargeback dispute. ' +
+      'The file is stored in S3 and a presigned URL is returned for admin review.',
+  })
+  @ApiParam({ name: 'id', description: 'Payment UUID' })
+  @ApiParam({ name: 'disputeId', description: 'Dispute UUID' })
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      properties: {
+        file: { type: 'string', format: 'binary' },
+      },
+      required: ['file'],
+    },
+  })
+  @ApiOkResponse({ description: 'Evidence uploaded; presigned URL returned' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
+  @ApiForbiddenResponse({ description: 'API key missing payments:write scope' })
+  @ApiNotFoundResponse({ description: 'Payment or dispute not found' })
+  @ApiBadRequestResponse({ description: 'Missing file, unsupported type, or file exceeds 10 MB' })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  async uploadDisputeEvidence(
+    @Request() req: { user: { merchantId: string } },
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('disputeId', ParseUUIDPipe) disputeId: string,
+    @UploadedFile()
+    file?: { originalname: string; mimetype: string; size: number; buffer: Buffer },
+  ) {
+    if (!file) {
+      throw new BadRequestException('Evidence file is required');
+    }
+    if (!DISPUTE_EVIDENCE_ALLOWED_MIME_TYPES.has(file.mimetype)) {
+      throw new BadRequestException('Unsupported file type. Allowed: PDF, JPEG, PNG');
+    }
+    if (file.size > DISPUTE_EVIDENCE_MAX_BYTES) {
+      throw new BadRequestException('Evidence file exceeds the 10 MB limit');
+    }
+    return this.paymentsService.uploadDisputeEvidence(
+      id,
+      disputeId,
+      req.user.merchantId,
+      file,
+    );
   }
 
   @Get()
@@ -178,4 +242,4 @@ export class PaymentsController {
     const html = `<!DOCTYPE html>
 <html lang="en"
 
-/* … truncated 3871 chars — edit only what you need near the top … */
+/* … truncated 72 chars — edit only what you need near the top … */
