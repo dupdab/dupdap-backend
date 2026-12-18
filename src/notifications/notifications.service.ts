@@ -1,4 +1,4 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger, NotImplementedException } from "@nestjs/common";
 import { InjectQueue } from "@nestjs/bull";
 import { Queue } from "bull";
 import {
@@ -28,6 +28,8 @@ export interface MerchantPaymentConfirmedPayload {
 
 @Injectable()
 export class NotificationsService {
+  private readonly logger = new Logger(NotificationsService.name);
+
   constructor(
     @InjectQueue(EMAIL_DELIVERY_QUEUE) private readonly emailQueue: Queue,
     @InjectQueue(SMS_DELIVERY_QUEUE) private readonly smsQueue: Queue,
@@ -62,12 +64,20 @@ export class NotificationsService {
     });
   }
 
+  /**
+   * SMS delivery is not implemented yet (see #1279). Rather than silently
+   * enqueueing jobs that the SMS processor drops, fail loudly so callers
+   * and operators know SMS notifications are unavailable.
+   *
+   * TODO(#1279): implement SMS delivery via Twilio or Africa's Talking and
+   * re-enable enqueueing here.
+   */
   async enqueueSms(payload: SmsJobPayload): Promise<void> {
-    await this.smsQueue.add(SMS_DELIVERY_JOB, payload, {
-      attempts: 3,
-      backoff: { type: "exponential", delay: 5000 },
-      removeOnComplete: true,
-      removeOnFail: false,
-    });
+    this.logger.warn(
+      `SMS notification requested for ${payload.to} but SMS delivery is not implemented (#1279); dropping.`,
+    );
+    throw new NotImplementedException(
+      "SMS notifications are not implemented yet (#1279)",
+    );
   }
 }
