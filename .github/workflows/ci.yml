@@ -19,6 +19,36 @@ jobs:
       - run: npm run lint
       - run: npm run build
 
+  mutation-testing:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Detect changes in payments/ or settlements/
+        id: changes
+        run: |
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+          if git diff --name-only "$BASE_SHA" "$HEAD_SHA" | grep -Eq '^(payments|settlements)/'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+      - run: npm ci
+        if: steps.changes.outputs.run == 'true'
+      - name: Run Stryker mutation tests (payments)
+        if: steps.changes.outputs.run == 'true'
+        run: npx stryker run --mutate "payments/**/*.{ts,js}" --thresholds.break 70
+      - name: Run Stryker mutation tests (settlements)
+        if: steps.changes.outputs.run == 'true'
+        run: npx stryker run --mutate "settlements/**/*.{ts,js}" --thresholds.break 70
+
   migration-rollback:
     runs-on: ubuntu-latest
     services:

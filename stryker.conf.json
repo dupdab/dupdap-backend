@@ -1,0 +1,31 @@
+{
+  "$schema": "./node_modules/@stryker-mutator/core/schema/stryker-schema.json",
+  "packageManager": "npm",
+  "testRunner": "jest",
+  "reporters": ["progress", "clear-text", "html", "json"],
+  "coverageAnalysis": "perTest",
+  "mutate": [
+    "payments/**/*.ts",
+    "settlements/**/*.ts",
+    "!payments/**/*.spec.ts",
+    "!payments/**/*.test.ts",
+    "!settlements/**/*.spec.ts",
+    "!settlements/**/*.test.ts"
+  ],
+  "thresholds": {
+    "high": 80,
+    "low": 70,
+    "break": 70
+  },
+  "jest": {
+    "configFile": "jest.config.js"
+  },
+  "htmlReporter": {
+    "fileName": "reports/mutation/mutation.html"
+  },
+  "jsonReporter": {
+    "fileName": "reports/mutation/mutation.json"
+  },
+  "tempDirName": ".stryker-tmp",
+  "cleanTempDir": true
+}
