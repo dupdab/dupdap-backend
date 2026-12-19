@@ -2,6 +2,8 @@ import { ValueTransformer } from 'typeorm';
 import { EncryptionService } from './encryption.service';
 import { DecryptionFailedException } from './decryption-failed.exception';
 
+const IV_LENGTH = 12;
+
 /**
  * Module-scoped reference to the Nest DI-managed EncryptionService instance.
  *
@@ -44,9 +46,22 @@ export function encryptedColumnTransformer(
     from(value: string | null): string | null {
       if (value == null || value === '') return value;
       try {
+        const ivLength = getEncryptionService().getIvLength(value);
+        if (ivLength !== IV_LENGTH) {
+          throw new DecryptionFailedException(
+            fieldName,
+            new Error(
+              `Invalid IV length: expected ${IV_LENGTH} bytes, got ${ivLength}`,
+            ),
+            'INVALID_IV_LENGTH',
+          );
+        }
         return getEncryptionService().decrypt(value);
       } catch (error) {
         getEncryptionService().logDecryptionFailure(fieldName, error);
+        if (error instanceof DecryptionFailedException) {
+          throw error;
+        }
         throw new DecryptionFailedException(fieldName, error);
       }
     },
