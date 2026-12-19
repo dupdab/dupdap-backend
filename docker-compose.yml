@@ -41,6 +41,23 @@ services:
     ports:
       - '8080:8080'
 
+  app:
+    build: .
+    container_name: dupdub-app
+    restart: unless-stopped
+    mem_limit: ${APP_MEM_LIMIT:-512m}
+    memswap_limit: ${APP_MEM_LIMIT:-512m}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://postgres:postgres@postgres:5432/dupdub
+      REDIS_URL: redis://redis:6379
+    ports:
+      - '${APP_PORT:-3000}:3000'
+
 volumes:
   pgdata:
   redisdata:

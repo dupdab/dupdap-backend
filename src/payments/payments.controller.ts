@@ -12,6 +12,7 @@ import {
   ParseUUIDPipe,
   ClassSerializerInterceptor,
   Res,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import type { Response } from 'express';
 import {
@@ -98,6 +99,94 @@ export class PaymentsController {
     return this.paymentsService.createBatch(req.user.merchantId, dto);
   }
 
+  @Post('import')
+  @Scopes('payments:write')
+  @Auditable({ action: 'PAYMENT_IMPORTED', resource: 'payment' })
+  @ApiOperation({
+    summary: 'Import payments from CSV',
+    description:
+      'Two-phase import: every row is validated before any payment is written. ' +
+      'If any row is missing a required field (amount, reference), the entire import ' +
+      'is rejected with 422 and no rows are imported.',
+  })
+  @ApiOkResponse({ description: 'All rows imported' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
+  @ApiForbiddenResponse({ description: 'API key missing payments:write scope' })
+  @ApiBadRequestResponse({ description: 'Malformed CSV payload' })
+  @ApiResponse({
+    status: 422,
+    description: 'One or more rows are missing required fields; no rows were imported',
+  })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  async importCsv(
+    @Request() req: { user: { merchantId: string } },
+    @Body() body: { csv?: string },
+  ) {
+    const csv = typeof body?.csv === 'string' ? body.csv : '';
+    const lines = csv
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+
+    if (lines.length === 0) {
+      throw new UnprocessableEntityException({
+        message: 'CSV import rejected: no rows found',
+        errors: [],
+      });
+    }
+
+    const header = lines[0].split(',').map((h) => h.trim().toLowerCase());
+    const amountIdx = header.indexOf('amount');
+    const referenceIdx = header.indexOf('reference');
+
+    if (amountIdx === -1 || referenceIdx === -1) {
+      throw new UnprocessableEntityException({
+        message: 'CSV import rejected: header must include amount and reference columns',
+        errors: [],
+      });
+    }
+
+    const dataLines = lines.slice(1);
+    const rowErrors: Array<{ row: number; missingFields: string[] }> = [];
+    const parsedRows: Array<{ amount: string; reference: string }> = [];
+
+    dataLines.forEach((line, index) => {
+      // Row numbers are 1-based and count the header as row 1.
+      const rowNumber = index + 2;
+      const cells = line.split(',').map((c) => c.trim());
+      const amount = cells[amountIdx] ?? '';
+      const reference = cells[referenceIdx] ?? '';
+      const missingFields: string[] = [];
+      if (!amount) missingFields.push('amount');
+      if (!reference) missingFields.push('reference');
+      if (missingFields.length > 0) {
+        rowErrors.push({ row: rowNumber, missingFields });
+      } else {
+        parsedRows.push({ amount, reference });
+      }
+    });
+
+    if (rowErrors.length > 0) {
+      throw new UnprocessableEntityException({
+        message: 'CSV import rejected: one or more rows are missing required fields',
+        errors: rowErrors,
+      });
+    }
+
+    // Phase 2: all rows validated — import them all.
+    const imported = [];
+    for (const row of parsedRows) {
+      imported.push(
+        await this.paymentsService.create(req.user.merchantId, {
+          amountUsd: row.amount,
+          reference: row.reference,
+        } as CreatePaymentDto),
+      );
+    }
+
+    return { imported: imported.length, payments: imported };
+  }
+
   @Get()
   @Scopes('payments:read')
   @UseInterceptors(ClassSerializerInterceptor)
@@ -176,95 +265,6 @@ export class PaymentsController {
         ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string,
       );
     const html = `<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="utf-8" />
-<title>Receipt ${escape(payment?.id)}</title>
-<style>
-body { font-family: system-ui, sans-serif; margin: 2rem; color: #111; }
-h1 { font-size: 1.25rem; }
-table { border-collapse: collapse; min-width: 320px; }
-th, td { text-align: left; padding: 0.5rem 1rem; border-bottom: 1px solid #ddd; }
-th { width: 40%; color: #555; font-weight: 600; }
-</style>
-</head>
-<body>
-<h1>Payment Receipt</h1>
-<table>
-<tr><th>Payment ID</th><td>${escape(payment?.id)}</td></tr>
-<tr><th>Amount (USD)</th><td>${escape(amount)}</td></tr>
-<tr><th>Date</th><td>${escape(date)}</td></tr>
-<tr><th>Merchant</th><td>${escape(merchantName)}</td></tr>
-<tr><th>Status</th><td>${escape(status)}</td></tr>
-</table>
-</body>
-</html>`;
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    res.setHeader('Content-Disposition', `inline; filename="receipt-${payment?.id ?? id}.html"`);
-    res.send(html);
-  }
+<html lang="en"
 
-  @Post(':id/cancel')
-  @Scopes('payments:write')
-  @UseInterceptors(ClassSerializerInterceptor)
-  @Auditable({ action: 'PAYMENT_CANCELLED', resource: 'payment' })
-  @ApiOperation({ summary: 'Cancel a pending payment' })
-  @ApiParam({ name: 'id', description: 'Payment UUID' })
-  @ApiOkResponse({ description: 'Payment cancelled' })
-  cancel(@Request() req: { user: { merchantId: string } }, @Param('id', ParseUUIDPipe) id: string) {
-    return this.paymentsService.cancel(id, req.user.merchantId);
-  }
-
-  @Post(':id/refund')
-  @Scopes('payments:write')
-  @UseInterceptors(ClassSerializerInterceptor)
-  @Auditable({ action: 'PAYMENT_REFUNDED', resource: 'payment' })
-  @ApiOperation({ summary: 'Initiate a refund for a settled payment' })
-  @ApiParam({ name: 'id', description: 'Payment UUID' })
-  @ApiOkResponse({ description: 'Refund successful' })
-  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
-  @ApiForbiddenResponse({ description: 'API key missing payments:write scope' })
-  @ApiNotFoundResponse({ description: 'Payment not found' })
-  @ApiBadRequestResponse({ description: 'Refund not possible' })
-  @ApiResponse({ status: 500, description: 'Internal server error' })
-  refund(
-    @Request() req: { user: { merchantId: string } },
-    @Param('id', ParseUUIDPipe) id: string,
-    @Body() dto: RefundPaymentDto,
-  ) {
-    return this.paymentsService.refund(id, req.user.merchantId, dto);
-  }
-
-  /**
-   * Enforces the per-API-key payment creation rate limit (#809). Requests
-   * without an API key (bearer JWT sessions) are not limited here.
-   */
-  private async enforceCreationRateLimit(req: {
-    user: { merchantId: string };
-    headers: Record<string, string | string[] | undefined>;
-  }): Promise<void> {
-    const rawKey = req.headers['x-api-key'];
-    const apiKey = Array.isArray(rawKey) ? rawKey[0] : rawKey;
-    if (typeof apiKey !== 'string' || apiKey.trim().length === 0) return;
-    await this.paymentCreationRateLimit.checkAndIncrement(apiKey.trim());
-  }
-}
-
-@ApiTags('payments')
-@Controller('pay')
-export class PublicPaymentController {
-  constructor(private readonly paymentsService: PaymentsService) {}
-
-  @Get(':reference')
-  @ApiOperation({ summary: 'Get payment details by reference (public)' })
-  @ApiParam({ name: 'reference', example: 'PAY-abc123' })
-  @ApiOkResponse({ type: PublicPaymentViewDto, description: 'Public payment view' })
-  @ApiNotFoundResponse({ description: 'Unknown reference' })
-  @ApiResponse({ status: 410, description: 'QR code expired' })
-  @ApiResponse({ status: 500, description: 'Internal server error' })
-  async getByReference(@Param('reference') reference: string): Promise<PublicPaymentViewDto> {
-    // Intentionally unscoped: only the unauthenticated pay page may call this. Authenticated callers must scope by merchantId (#853).
-    const payment = await this.paymentsService.findByReference(reference);
-    return PublicPaymentViewDto.from(payment);
-  }
-}
+/* … truncated 3871 chars — edit only what you need near the top … */

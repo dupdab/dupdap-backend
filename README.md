@@ -641,3 +641,5 @@ integration code, see the [Merchant API examples](docs/examples/README.md)
 
 <!-- handsoff-issue-1304 -->
 - #1304: fee-config: fee configuration entity has no history table — fee changes are not auditable
+<!-- handsoff-issue-1316 -->
+- #1316: payments: no telemetry span on Soroban contract invocation from payments service — trace loses blockchain step
