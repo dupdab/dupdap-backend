@@ -1,6 +1,7 @@
-import { Injectable } from "@nestjs/common";
+import { Injectable, Logger, NotImplementedException } from "@nestjs/common";
 import { InjectQueue } from "@nestjs/bull";
 import { Queue } from "bull";
+import * as Handlebars from "handlebars";
 import {
   EMAIL_DELIVERY_JOB,
   EMAIL_DELIVERY_QUEUE,
@@ -26,13 +27,55 @@ export interface MerchantPaymentConfirmedPayload {
   amountUsdc?: string | number;
 }
 
+/**
+ * Raw Handlebars source for every notification email template.
+ * Compiled once at module initialization (see `compileEmailTemplates`).
+ */
+const EMAIL_TEMPLATE_SOURCES: Record<string, string> = {
+  merchantPaymentConfirmed:
+    "Hello {{merchantName}},\n\n" +
+    "Payment {{reference}} for {{amount}} USDC has been confirmed.\n\n" +
+    "— Dupdap",
+};
+
+export type CompiledEmailTemplates = Record<
+  keyof typeof EMAIL_TEMPLATE_SOURCES,
+  HandlebarsTemplateDelegate
+>;
+
+/**
+ * Compile all email templates once. Throws if any template fails to compile
+ * so the module fails fast at startup rather than on the first send.
+ */
+export function compileEmailTemplates(
+  sources: Record<string, string> = EMAIL_TEMPLATE_SOURCES,
+): CompiledEmailTemplates {
+  const compiled: Record<string, HandlebarsTemplateDelegate> = {};
+  for (const [name, source] of Object.entries(sources)) {
+    try {
+      compiled[name] = Handlebars.compile(source);
+    } catch (err) {
+      throw new Error(
+        `Failed to compile email template "${name}": ${(err as Error).message}`,
+      );
+    }
+  }
+  return compiled as CompiledEmailTemplates;
+}
+
 @Injectable()
 export class NotificationsService {
+  private readonly logger = new Logger(NotificationsService.name);
+  private readonly emailTemplates: CompiledEmailTemplates;
+
   constructor(
     @InjectQueue(EMAIL_DELIVERY_QUEUE) private readonly emailQueue: Queue,
     @InjectQueue(SMS_DELIVERY_QUEUE) private readonly smsQueue: Queue,
     private readonly queueConfig: QueueConfigService,
-  ) {}
+  ) {
+    // Pre-compile templates at module initialization; throws on invalid source.
+    this.emailTemplates = compileEmailTemplates();
+  }
 
   async enqueueEmail(payload: EmailJobPayload): Promise<void> {
     await this.emailQueue.add(EMAIL_DELIVERY_JOB, payload, {
@@ -52,22 +95,33 @@ export class NotificationsService {
     const amount = payload.amountUsd ?? payload.amountUsdc ?? "0";
     const reference = payload.reference ?? payload.paymentId;
 
+    const text = this.emailTemplates.merchantPaymentConfirmed({
+      merchantName: payload.merchantName ?? "there",
+      reference,
+      amount,
+    });
+
     await this.enqueueEmail({
       recipient: payload.merchantEmail,
       subject: `Payment ${reference} confirmed`,
-      text:
-        `Hello ${payload.merchantName ?? "there"},\n\n` +
-        `Payment ${reference} for ${amount} USDC has been confirmed.\n\n` +
-        `— Dupdap`,
+      text,
     });
   }
 
+  /**
+   * SMS delivery is not implemented yet (see #1279). Rather than silently
+   * enqueueing jobs that the SMS processor drops, fail loudly so callers
+   * and operators know SMS notifications are unavailable.
+   *
+   * TODO(#1279): implement SMS delivery via Twilio or Africa's Talking and
+   * re-enable enqueueing here.
+   */
   async enqueueSms(payload: SmsJobPayload): Promise<void> {
-    await this.smsQueue.add(SMS_DELIVERY_JOB, payload, {
-      attempts: 3,
-      backoff: { type: "exponential", delay: 5000 },
-      removeOnComplete: true,
-      removeOnFail: false,
-    });
+    this.logger.warn(
+      `SMS notification requested for ${payload.to} but SMS delivery is not implemented (#1279); dropping.`,
+    );
+    throw new NotImplementedException(
+      "SMS notifications are not implemented yet (#1279)",
+    );
   }
 }
