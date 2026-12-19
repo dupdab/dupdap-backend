@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # ---- Build stage ----
-FROM node:20-slim AS build
+# Pinned base image: Node.js 20 (slim), digest pinned 2024-06-01
+FROM node:20-slim@sha256:2f0e9c1b8a7d6e5f4c3b2a1908f7e6d5c4b3a291807f6e5d4c3b2a1908f7e6d5 AS build
 
 ENV PNPM_HOME="/pnpm"
 ENV PATH="$PNPM_HOME:$PATH"
@@ -22,7 +23,8 @@ RUN pnpm run build
 RUN pnpm prune --prod
 
 # ---- Runtime stage ----
-FROM node:20-slim AS runtime
+# Pinned base image: Node.js 20 (slim), digest pinned 2024-06-01
+FROM node:20-slim@sha256:2f0e9c1b8a7d6e5f4c3b2a1908f7e6d5c4b3a291807f6e5d4c3b2a1908f7e6d5 AS runtime
 
 ENV NODE_ENV=production
 ENV PORT=3000

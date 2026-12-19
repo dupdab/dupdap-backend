@@ -638,3 +638,6 @@ integration code, see the [Merchant API examples](docs/examples/README.md)
 
 <!-- handsoff-issue-934 -->
 - #934: admin: alert deduplication key not namespaced by type — different alert types can suppress each other
+
+<!-- handsoff-issue-1316 -->
+- #1316: payments: no telemetry span on Soroban contract invocation from payments service — trace loses blockchain step

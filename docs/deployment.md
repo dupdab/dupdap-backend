@@ -128,3 +128,11 @@ The quarterly drill in `src/backup/RECOVERY_DRILL.md` must now exercise WAL-base
 - [ ] Record measured RTO and the achieved RPO (time between target and last archived WAL).
 - [ ] Verify `pg_stat_archiver` shows no failures and that WAL segments exist in S3 for the full retention window.
 - [ ] Update the drill log with timings and any gaps found.
+
+## Docker Compose memory limits
+
+The `app` service in `docker-compose.yml` is constrained to prevent an unconstrained memory leak from exhausting host memory and triggering an OOM kill of the whole host.
+
+- `mem_limit` defaults to `512m` and can be overridden via the `APP_MEM_LIMIT` environment variable (e.g. `APP_MEM_LIMIT=1g docker compose up`).
+- `memswap_limit` is set equal to `mem_limit` to disable swap for the container, so the limit is enforced strictly rather than spilling to swap.
+- If the app is OOM-killed under this limit, raise `APP_MEM_LIMIT` deliberately after investigating the leak; do not remove the limit.
