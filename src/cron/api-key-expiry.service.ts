@@ -6,8 +6,10 @@ import { Merchant } from '../merchants/entities/merchant.entity';
 import { EmailService } from '../email/email.service';
 import { CronJobService } from './cron-job.service';
 
-/** Number of days before expiry to send the reminder. */
-const REMINDER_DAYS = 14;
+/** Number of days before expiry to send the first warning email. */
+const REMINDER_DAYS = 7;
+/** Number of days before expiry to send the final warning email. */
+const FINAL_REMINDER_DAYS = 1;
 
 @Injectable()
 export class ApiKeyExpiryService {
@@ -22,14 +24,15 @@ export class ApiKeyExpiryService {
 
   /**
    * Runs every day at 08:00 UTC.
-   * Finds merchants whose API key expires within the next REMINDER_DAYS days,
-   * where the reminder has not yet been sent, and sends them an email.
+   * Sends a warning email 7 days before API key expiry and a final warning
+   * email 1 day before expiry, each only once per merchant.
    */
   @Cron(CronExpression.EVERY_DAY_AT_8AM)
   async sendExpiryReminders(): Promise<void> {
     await this.cronJobService.run('api-key-expiry-reminders', async () => {
       const now = new Date();
-      const windowEnd = new Date(now.getTime() + REMINDER_DAYS * 24 * 60 * 60 * 1000);
+      const dayMs = 24 * 60 * 60 * 1000;
+      const windowEnd = new Date(now.getTime() + REMINDER_DAYS * dayMs);
 
       // Keys that expire within the reminder window and haven't had a reminder sent yet
       const merchants = await this.merchantsRepo.find({
@@ -52,14 +55,22 @@ export class ApiKeyExpiryService {
         try {
           const expiresAt = merchant.apiKeyExpiresAt!;
           const daysRemaining = Math.ceil(
-            (expiresAt.getTime() - now.getTime()) / (24 * 60 * 60 * 1000),
+            (expiresAt.getTime() - now.getTime()) / dayMs,
           );
+
+          const isFinalWarning = daysRemaining <= FINAL_REMINDER_DAYS;
+          const template = isFinalWarning
+            ? 'api-key-expiry-final-warning'
+            : 'api-key-expiry-reminder';
+          const subject = isFinalWarning
+            ? `Final warning: your DupDub API key expires in ${daysRemaining} day${daysRemaining !== 1 ? 's' : ''}`
+            : `Action required: your DupDub API key expires in ${daysRemaining} day${daysRemaining !== 1 ? 's' : ''}`;
 
           await this.emailService.queue(
             merchant.email,
-            'api-key-expiry-reminder',
+            template,
             {
-              subject: `Action required: your DupDub API key expires in ${daysRemaining} day${daysRemaining !== 1 ? 's' : ''}`,
+              subject,
               merchantName: merchant.businessName,
               businessName: merchant.businessName,
               // The stored apiKey field is a masked prefix like "cpk_abc123..."
@@ -67,6 +78,7 @@ export class ApiKeyExpiryService {
               expiresAt: expiresAt.toUTCString(),
               daysRemaining,
               dashboardUrl: 'https://app.dupdub.xyz/settings/api-keys',
+              regenerateUrl: 'https://app.dupdub.xyz/settings/api-keys/regenerate',
             },
             merchant.id,
           );

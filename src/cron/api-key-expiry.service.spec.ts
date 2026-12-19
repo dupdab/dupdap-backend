@@ -89,6 +89,50 @@ describe('ApiKeyExpiryService', () => {
     );
   });
 
+  it('sends a 7-day warning email with a regenerate link', async () => {
+    const merchant = makeMerchant({
+      apiKeyExpiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    });
+    mockMerchantsRepo.find.mockResolvedValue([merchant]);
+    mockEmailService.queue.mockResolvedValue({ id: 'email-log-7d' });
+    mockMerchantsRepo.update.mockResolvedValue(undefined);
+
+    await service.sendExpiryReminders();
+
+    expect(mockEmailService.queue).toHaveBeenCalledWith(
+      merchant.email,
+      'api-key-expiry-reminder',
+      expect.objectContaining({
+        merchantName: merchant.businessName,
+        daysRemaining: 7,
+        regenerateUrl: expect.stringContaining('api-key'),
+      }),
+      merchant.id,
+    );
+  });
+
+  it('sends a 1-day final warning email with a regenerate link', async () => {
+    const merchant = makeMerchant({
+      apiKeyExpiresAt: new Date(Date.now() + 1 * 24 * 60 * 60 * 1000),
+    });
+    mockMerchantsRepo.find.mockResolvedValue([merchant]);
+    mockEmailService.queue.mockResolvedValue({ id: 'email-log-1d' });
+    mockMerchantsRepo.update.mockResolvedValue(undefined);
+
+    await service.sendExpiryReminders();
+
+    expect(mockEmailService.queue).toHaveBeenCalledWith(
+      merchant.email,
+      'api-key-expiry-reminder',
+      expect.objectContaining({
+        merchantName: merchant.businessName,
+        daysRemaining: 1,
+        regenerateUrl: expect.stringContaining('api-key'),
+      }),
+      merchant.id,
+    );
+  });
+
   it('does not send email when there are no merchants in the window', async () => {
     mockMerchantsRepo.find.mockResolvedValue([]);
 
