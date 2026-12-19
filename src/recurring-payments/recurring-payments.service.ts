@@ -8,6 +8,7 @@ import { Merchant } from '../merchants/entities/merchant.entity';
 import { PaymentsService } from '../payments/payments.service';
 import { EmailService } from '../email/email.service';
 import { CronJobService } from '../cron/cron-job.service';
+import { AuditService } from '../audit/audit.service';
 
 /** How long before a charge the merchant is notified. */
 const NOTIFY_LEAD_MS = 24 * 60 * 60 * 1000;
@@ -25,6 +26,7 @@ export class RecurringPaymentsService {
     private readonly paymentsService: PaymentsService,
     private readonly emailService: EmailService,
     private readonly cronJobService: CronJobService,
+    private readonly auditService: AuditService,
   ) {}
 
   async create(merchantId: string, dto: CreateRecurringPaymentDto): Promise<RecurringPayment> {
@@ -46,6 +48,16 @@ export class RecurringPaymentsService {
 
     subscription.status = RecurringPaymentStatus.CANCELLED;
     await this.recurringRepo.save(subscription);
+  }
+
+  /**
+   * Returns the audit history of scheduled executions for a recurring payment.
+   */
+  async getExecutions(id: string, merchantId: string): Promise<any[]> {
+    const subscription = await this.recurringRepo.findOne({ where: { id, merchantId } });
+    if (!subscription) throw new NotFoundException('Recurring payment not found');
+
+    return this.auditService.findByResource('recurring_payment', id);
   }
 
   /**
@@ -124,6 +136,19 @@ export class RecurringPaymentsService {
           await this.paymentsService.create(subscription.merchantId, {
             amountUsd: Number(subscription.amountUsd),
             description: subscription.description ?? undefined,
+          });
+
+          await this.auditService.log({
+            action: 'recurring_payment.executed',
+            resource: 'recurring_payment',
+            resourceId: subscription.id,
+            merchantId: subscription.merchantId,
+            metadata: {
+              recurringPaymentId: subscription.id,
+              triggeredBy: 'schedule',
+              amount: Number(subscription.amountUsd),
+              chargeAt: chargeAt.toISOString(),
+            },
           });
         } catch (error) {
           // Release the claim so the charge is retried on the next run.

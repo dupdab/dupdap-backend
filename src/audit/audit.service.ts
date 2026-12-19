@@ -12,6 +12,14 @@ export interface AuditLogDto {
   ip?: string;
 }
 
+export interface RecurringPaymentExecutionAuditDto {
+  recurringPaymentId: string;
+  amount: number;
+  triggeredBy?: 'schedule' | 'manual';
+  actor?: string;
+  ip?: string;
+}
+
 @Injectable()
 export class AuditService {
   constructor(
@@ -30,5 +38,21 @@ export class AuditService {
     });
 
     await this.auditLogRepo.save(auditLog);
+  }
+
+  async logRecurringPaymentExecution(
+    dto: RecurringPaymentExecutionAuditDto,
+  ): Promise<void> {
+    await this.log({
+      actor: dto.actor ?? 'system',
+      action: 'recurring_payment.executed',
+      resource: `recurring_payment:${dto.recurringPaymentId}`,
+      after: {
+        recurringPaymentId: dto.recurringPaymentId,
+        triggeredBy: dto.triggeredBy ?? 'schedule',
+        amount: dto.amount,
+      },
+      ip: dto.ip,
+    });
   }
 }
