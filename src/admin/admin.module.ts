@@ -23,6 +23,7 @@ import { WebhooksModule } from '../webhooks/webhooks.module';
 import { AmlModule } from '../aml/aml.module';
 import { AnalyticsExportService } from './analytics-export.service';
 import { AnalyticsExportController } from './analytics-export.controller';
+import { MailModule } from '../mail/mail.module';
 
 @Module({
   imports: [
@@ -44,6 +45,7 @@ import { AnalyticsExportController } from './analytics-export.controller';
     BlockchainWalletModule,
     WebhooksModule,
     AmlModule,
+    MailModule,
   ],
   controllers: [AdminController, CronAdminController, EncryptionAdminController, AnalyticsExportController],
   providers: [AdminService, AuditService, IpAllowlistGuard, AnalyticsExportService],

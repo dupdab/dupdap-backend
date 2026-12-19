@@ -1,4 +1,4 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, NotImplementedException } from "@nestjs/common";
 import { Processor, Process } from "@nestjs/bull";
 import { Job } from "bull";
 import { ConfigService } from "@nestjs/config";
@@ -27,7 +27,16 @@ export class SmsProcessor {
     const authToken = this.configService.get<string>("TWILIO_AUTH_TOKEN");
     const from = this.configService.get<string>("TWILIO_FROM_NUMBER");
     if (!accountSid || !authToken || !from) {
-      throw new Error("Twilio configuration is incomplete");
+      // TODO(#1279): SMS delivery is not configured/implemented yet. Either
+      // wire up Twilio/Africa's Talking credentials or remove SMS from the
+      // notification preferences UI. Until then, fail loudly instead of
+      // silently dropping dispatched SMS events.
+      this.logger.warn(
+        `SMS delivery is not implemented/configured; dropping job id=${job.id} attempt=${job.attemptsMade + 1}`,
+      );
+      throw new NotImplementedException(
+        "SMS delivery is not implemented: Twilio configuration is incomplete",
+      );
     }
 
     const response = await axios.post(

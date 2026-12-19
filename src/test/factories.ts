@@ -1,23 +1,20 @@
 import { DataSource } from 'typeorm';
 import { v4 as uuid } from 'uuid';
+import { faker } from '@faker-js/faker';
 import { Merchant, MerchantStatus } from '../merchants/entities/merchant.entity';
 import { Payment, PaymentStatus, PaymentNetwork } from '../payments/entities/payment.entity';
 import { Settlement, SettlementStatus } from '../settlements/entities/settlement.entity';
 
-let counter = 0;
-const next = () => ++counter;
-
 // ─── Merchant ────────────────────────────────────────────────────────────────
 
 export function merchantFactory(overrides: Partial<Merchant> = {}): Partial<Merchant> {
-  const n = next();
   return {
     id: uuid(),
-    email: `merchant${n}@test.com`,
+    email: faker.internet.email(),
     passwordHash: '$2b$12$hashedpassword',
-    businessName: `Test Business ${n}`,
+    businessName: faker.company.name(),
     businessType: 'retail',
-    country: 'US',
+    country: faker.location.countryCode(),
     status: MerchantStatus.ACTIVE,
     feeRate: 0.015,
     totalVolumeUsd: 0,
@@ -36,15 +33,14 @@ export async function createMerchant(
 // ─── Payment ─────────────────────────────────────────────────────────────────
 
 export function paymentFactory(overrides: Partial<Payment> = {}): Partial<Payment> {
-  const n = next();
   return {
     id: uuid(),
-    reference: `PAY-${n}-${uuid().slice(0, 8).toUpperCase()}`,
+    reference: `PAY-${faker.string.alphanumeric(8).toUpperCase()}`,
     amountUsd: 100,
     network: PaymentNetwork.STELLAR,
     status: PaymentStatus.PENDING,
-    stellarDepositAddress: 'GTEST1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ',
-    stellarMemo: `MEMO${n}`,
+    stellarDepositAddress: faker.string.alphanumeric(56).toUpperCase(),
+    stellarMemo: faker.string.alphanumeric(8).toUpperCase(),
     currency: 'USD',
     ...overrides,
   };
