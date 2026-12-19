@@ -60,6 +60,76 @@ Backups are written to S3 by the scheduled backup job. Restore procedures, RTO/R
 - [ ] Confirm WAL archiving is healthy so point-in-time recovery is available (see below).
 - [ ] After any restore, re-run the smoke tests above and verify `/health/ready` before resuming traffic.
 
+### S3 backup bucket lifecycle policy
+
+`BACKUP_RETENTION_DAYS` (default `30`) controls the app-side pruning of old backups. If the backup job crashes or is paused before pruning, objects would otherwise accumulate in S3 indefinitely. Configure an S3 object lifecycle policy on the backup bucket to expire objects after `BACKUP_RETENTION_DAYS + 7` days (the extra 7 days gives a safety margin for in-flight restores and delayed pruning).
+
+Set the lifecycle expiration to match your configured `BACKUP_RETENTION_DAYS` (e.g. `30 + 7 = 37` days by default). Apply the rule to the backup prefix (e.g. `backups/`) so it does not affect unrelated objects in the bucket.
+
+**Terraform snippet:**
+
+```hcl
+resource "aws_s3_bucket_lifecycle_configuration" "backup" {
+  bucket = aws_s3_bucket.backups.id
+
+  rule {
+    id     = "expire-old-backups"
+    status = "Enabled"
+
+    filter {
+      prefix = "backups/"
+    }
+
+    expiration {
+      # BACKUP_RETENTION_DAYS + 7 (default 30 + 7 = 37)
+      days = 37
+    }
+
+    noncurrent_version_expiration {
+      noncurrent_days = 7
+    }
+  }
+}
+```
+
+**AWS CDK snippet (TypeScript):**
+
+```ts
+import * as s3 from 'aws-cdk-lib/aws-s3';
+
+const backupBucket = new s3.Bucket(this, 'BackupBucket', {
+  versioned: true,
+  lifecycleRules: [
+    {
+      id: 'expire-old-backups',
+      prefix: 'backups/',
+      // BACKUP_RETENTION_DAYS + 7 (default 30 + 7 = 37)
+      expiration: cdk.Duration.days(37),
+      noncurrentVersionExpiration: cdk.Duration.days(7),
+    },
+  ],
+});
+```
+
+**AWS CLI (one-off / verification):**
+
+```bash
+aws s3api put-bucket-lifecycle-configuration \
+  --bucket "$BACKUP_BUCKET" \
+  --lifecycle-configuration '{
+    "Rules": [{
+      "ID": "expire-old-backups",
+      "Status": "Enabled",
+      "Filter": {"Prefix": "backups/"},
+      "Expiration": {"Days": 37},
+      "NoncurrentVersionExpiration": {"NoncurrentDays": 7}
+    }]
+  }'
+```
+
+- [ ] Confirm the backup bucket has a lifecycle rule expiring `backups/` objects after `BACKUP_RETENTION_DAYS + 7` days.
+- [ ] If `BACKUP_RETENTION_DAYS` is changed, update the lifecycle rule's `days` value to match (`BACKUP_RETENTION_DAYS + 7`).
+
 ## WAL archiving and point-in-time recovery (PITR)
 
 Daily base backups alone limit recovery granularity to the last backup. To recover to an arbitrary point in time (e.g. just before a bad migration or data corruption), PostgreSQL must continuously archive its write-ahead log (WAL) segments. WAL archiving is required for PITR; without it, RPO is effectively the daily backup interval.
@@ -128,3 +198,19 @@ The quarterly drill in `src/backup/RECOVERY_DRILL.md` must now exercise WAL-base
 - [ ] Record measured RTO and the achieved RPO (time between target and last archived WAL).
 - [ ] Verify `pg_stat_archiver` shows no failures and that WAL segments exist in S3 for the full retention window.
 - [ ] Update the drill log with timings and any gaps found.
+
+## Build output hygiene (`deleteOutDir`)
+
+`nest-cli.json` sets `"deleteOutDir": true` so every `nest build` wipes `dist/` before compiling. Without this, compiled files from deleted or renamed sources linger in `dist/` and can be loaded at runtime, producing confusing production behavior (stale routes, handlers, or modules that no longer exist in source).
+
+- Keep `"deleteOutDir": true` in `nest-cli.json`; do not disable it for production builds.
+- CI verifies the build starts from a clean `dist/` directory so stale artifacts cannot be shipped.
+- If you build outside Nest CLI, delete `dist/` manually before compiling to preserve the same guarantee.
+
+## Docker Compose memory limits
+
+The `app` service in `docker-compose.yml` is constrained to prevent an unconstrained memory leak from exhausting host memory and triggering an OOM kill of the whole host.
+
+- `mem_limit` defaults to `512m` and can be overridden via the `APP_MEM_LIMIT` environment variable (e.g. `APP_MEM_LIMIT=1g docker compose up`).
+- `memswap_limit` is set equal to `mem_limit` to disable swap for the container, so the limit is enforced strictly rather than spilling to swap.
+- If the app is OOM-killed under this limit, raise `APP_MEM_LIMIT` deliberately after investigating the leak; do not remove the limit.
