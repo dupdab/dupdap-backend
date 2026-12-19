@@ -25,6 +25,11 @@ async function main() {
       ? process.env.DB_NAME_TEST || 'dupdub_test'
       : process.env.DB_NAME || 'dupdub';
 
+  // Allow e2e suites to isolate their data in a dedicated schema so that
+  // shared state cannot leak between suites. Defaults to 'public' to keep
+  // existing behavior unchanged.
+  const schema = process.env.DB_SCHEMA || 'public';
+
   const connection = await createConnection({
     type: 'postgres',
     host: process.env.DB_HOST || 'localhost',
@@ -32,13 +37,14 @@ async function main() {
     username: process.env.DB_USERNAME || 'postgres',
     password: process.env.DB_PASSWORD || 'postgres',
     database,
+    schema,
     entities: ['src/**/*.entity.ts'],
     migrations: ['src/migrations/*.ts'],
     synchronize: false,
   });
 
-  await connection.query('DROP SCHEMA public CASCADE');
-  await connection.query('CREATE SCHEMA public');
+  await connection.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+  await connection.query(`CREATE SCHEMA "${schema}"`);
 
   await connection.runMigrations();
   await seedDatabase(connection, nodeEnv === 'test');

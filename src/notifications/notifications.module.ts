@@ -18,6 +18,9 @@ import { EMAIL_DELIVERY_QUEUE, SMS_DELIVERY_QUEUE } from '../queues/queue.consta
     ConfigModule,
     TypeOrmModule.forFeature([EmailDeliveryLog, NotificationPreference, InAppNotification]),
     BullModule.registerQueue({ name: EMAIL_DELIVERY_QUEUE }),
+    // TODO(#1279): SMS delivery is not implemented yet; keep the queue registered
+    // so dispatched SMS jobs are handled by SmsProcessor (which logs a warning and
+    // throws NotImplementedException) instead of being silently dropped.
     BullModule.registerQueueAsync({
       name: SMS_DELIVERY_QUEUE,
       inject: [QueueConfigService],

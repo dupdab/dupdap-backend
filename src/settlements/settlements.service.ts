@@ -9,6 +9,11 @@ import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
 import axios from 'axios';
 import { ConfigService } from '@nestjs/config';
+import { Cron, CronExpression } from '@nestjs/schedule';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { createHmac, timingSafeEqual } from 'crypto';
+import { DataSource, EntityManager, IsNull, Raw, Repository } from 'typeorm';
+import { Gauge } from 'prom-client';
 import {
   Injectable,
   NotFoundException,
@@ -263,7 +268,6 @@ export class SettlementsService {
         { attempts: this.retryConfig.settlement.maxAttempts + 1 },
       );
     }
-  }
   }
 
   // ── Settlement initiation (#820) ───────────────────────────────────────────
@@ -804,8 +808,6 @@ export class SettlementsService {
       throw new UnauthorizedException('Invalid signature');
     }
   }
-    }
-  }
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -909,8 +911,6 @@ export class SettlementsService {
     const merchant = await this.merchantsService.findOne(settlement.merchantId).catch(() => null);
     if (merchant?.email) {
       await this.emailService.sendSettlementStatusEmail(merchant.email, settlement);
-    }
-  }
     }
   }
 

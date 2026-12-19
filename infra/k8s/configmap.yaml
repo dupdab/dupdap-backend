@@ -16,6 +16,8 @@ data:
   REDIS_PORT: '6379'
   STELLAR_NETWORK: TESTNET
   STELLAR_HORIZON_URL: https://horizon-testnet.stellar.org
+  BACKUP_RETENTION_DAYS: '30'
+  BACKUP_S3_LIFECYCLE_EXPIRATION_DAYS: '37'
 ---
 apiVersion: v1
 kind: ConfigMap
