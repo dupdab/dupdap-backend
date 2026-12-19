@@ -63,6 +63,8 @@ export class PaymentsService {
     private dataSource: DataSource,
     @Optional()
     private txLimits?: TransactionLimitsService,
+    @Optional()
+    private aml?: AmlService,
   ) {}
 
   /**
@@ -241,7 +243,7 @@ export class PaymentsService {
     this.analytics.clearCacheForMerchant(saved.merchantId);
 
     try {
-      await this.aml.checkAndFlag(saved);
+      await this.aml?.checkAndFlag(saved);
     } catch (err) {
       this.logger.error(`AML check failed for payment ${saved.id}: ${(err as Error).message}`);
     }
@@ -528,6 +530,5 @@ export class PaymentsService {
 
   private async generateQrCode(payment: Payment): Promise<string> {
     return QRCode.toDataURL(this.buildStellarUri(payment));
-  }
   }
 }

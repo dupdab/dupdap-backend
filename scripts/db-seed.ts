@@ -28,11 +28,25 @@ function assertSafeEnvironment(): void {
   process.exit(1);
 }
 
+async function truncateAllTables(connection: any): Promise<void> {
+  const tables: Array<{ tablename: string }> = await connection.query(
+    `SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND tablename <> 'typeorm_migrations'`,
+  );
+
+  if (tables.length === 0) {
+    return;
+  }
+
+  const quoted = tables.map((t) => `"${t.tablename.replace(/"/g, '""')}"`).join(', ');
+  await connection.query(`TRUNCATE TABLE ${quoted} RESTART IDENTITY CASCADE`);
+}
+
 async function main(): Promise<void> {
   assertSafeEnvironment();
 
+  const isTest = process.env.NODE_ENV === 'test';
   const password = process.env.DB_PASSWORD || process.env.DB_PASS || '';
-  const database = process.env.NODE_ENV === 'test' ? process.env.DB_NAME_TEST || 'dupdub_test' : process.env.DB_NAME || 'dupdub';
+  const database = isTest ? process.env.DB_NAME_TEST || 'dupdub_test' : process.env.DB_NAME || 'dupdub';
 
   const connection = await createConnection({
     type: 'postgres',
@@ -48,8 +62,12 @@ async function main(): Promise<void> {
 
   await connection.runMigrations();
 
+  if (isTest) {
+    await truncateAllTables(connection);
+  }
+
   const adminPassword = process.env.SEED_ADMIN_PASSWORD || crypto.randomBytes(18).toString('base64url');
-  await seedDatabase(connection, process.env.NODE_ENV === 'test', adminPassword);
+  await seedDatabase(connection, isTest, adminPassword);
   await connection.close();
 
   console.log('[db-seed] Seeded admin@localhost with password:');

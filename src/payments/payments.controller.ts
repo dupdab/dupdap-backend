@@ -14,6 +14,7 @@ import {
   Res,
   UploadedFile,
   BadRequestException,
+  UnprocessableEntityException,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Response } from 'express';
@@ -210,6 +211,95 @@ export class PaymentsController {
     );
   }
 
+  @Post('import')
+  @Scopes('payments:write')
+  @Auditable({ action: 'PAYMENT_IMPORTED', resource: 'payment' })
+  @ApiOperation({
+    summary: 'Import payments from CSV',
+    description:
+      'Two-phase import: every row is validated before any payment is written. ' +
+      'If any row is missing a required field (amount, reference), the entire import ' +
+      'is rejected with 422 and no rows are imported.',
+  })
+  @ApiOkResponse({ description: 'All rows imported' })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
+  @ApiForbiddenResponse({ description: 'API key missing payments:write scope' })
+  @ApiBadRequestResponse({ description: 'Malformed CSV payload' })
+  @ApiResponse({
+    status: 422,
+    description: 'One or more rows are missing required fields; no rows were imported',
+  })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  async importCsv(
+    @Request() req: { user: { merchantId: string } },
+    @Body() body: { csv?: string },
+  ) {
+    const csv = typeof body?.csv === 'string' ? body.csv : '';
+    const lines = csv
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+
+    if (lines.length === 0) {
+      throw new UnprocessableEntityException({
+        message: 'CSV import rejected: no rows found',
+        errors: [],
+      });
+    }
+
+    const header = lines[0].split(',').map((h) => h.trim().toLowerCase());
+    const amountIdx = header.indexOf('amount');
+    const referenceIdx = header.indexOf('reference');
+
+    if (amountIdx === -1 || referenceIdx === -1) {
+      throw new UnprocessableEntityException({
+        message: 'CSV import rejected: header must include amount and reference columns',
+        errors: [],
+      });
+    }
+
+    const dataLines = lines.slice(1);
+    const rowErrors: Array<{ row: number; missingFields: string[] }> = [];
+    const parsedRows: Array<{ amount: string; reference: string }> = [];
+
+    dataLines.forEach((line, index) => {
+      // Row numbers are 1-based and count the header as row 1.
+      const rowNumber = index + 2;
+      const cells = line.split(',').map((c) => c.trim());
+      const amount = cells[amountIdx] ?? '';
+      const reference = cells[referenceIdx] ?? '';
+      const missingFields: string[] = [];
+      if (!amount) missingFields.push('amount');
+      if (!reference) missingFields.push('reference');
+      if (missingFields.length > 0) {
+        rowErrors.push({ row: rowNumber, missingFields });
+      } else {
+        parsedRows.push({ amount, reference });
+      }
+    });
+
+    if (rowErrors.length > 0) {
+      throw new UnprocessableEntityException({
+        message: 'CSV import rejected: one or more rows are missing required fields',
+        errors: rowErrors,
+      });
+    }
+
+    // Phase 2: all rows validated — import them all.
+    const imported = [];
+    for (const row of parsedRows) {
+      imported.push(
+        await this.paymentsService.create(req.user.merchantId, {
+          amountUsd: row.amount,
+          reference: row.reference,
+        } as CreatePaymentDto),
+      );
+    }
+
+    return { imported: imported.length, payments: imported };
+  }
+  }
+
   @Get()
   @Scopes('payments:read')
   @UseInterceptors(ClassSerializerInterceptor)
@@ -248,4 +338,42 @@ export class PaymentsController {
     example: '2024-12-31T23:59:59.999Z',
   })
   @ApiOkResponse({ type: PaymentStatsDto, isArray: true, description: 'Aggregated stats' })
-  @ApiUnauthorizedResponse({ descr
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
+  @ApiForbiddenResponse({ description: 'API key missing payments:read scope' })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  async stats(
+    @Request() req: { user: { merchantId: string } },
+    @Query('dateFrom') dateFrom?: string,
+    @Query('dateTo') dateTo?: string,
+  ) {
+    return this.paymentsService.getStats(req.user.merchantId, dateFrom, dateTo);
+  }
+
+  @Get(':id/receipt')
+  @Scopes('payments:read')
+  @ApiOperation({
+    summary: 'Download payment receipt',
+    description: 'Returns an HTML receipt for the specified payment.',
+  })
+  @ApiParam({ name: 'id', description: 'Payment UUID' })
+  @ApiOkResponse({ description: 'HTML receipt', content: { 'text/html': {} } })
+  @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
+  @ApiForbiddenResponse({ description: 'API key missing payments:read scope' })
+  @ApiNotFoundResponse({ description: 'Payment not found' })
+  @ApiResponse({ status: 500, description: 'Internal server error' })
+  async receipt(
+    @Request() req: { user: { merchantId: string } },
+    @Param('id', ParseUUIDPipe) id: string,
+    @Res() res: Response,
+  ) {
+    const payment = await this.paymentsService.findOne(id, req.user.merchantId);
+    const merchantName = payment?.merchant?.businessName ?? payment?.merchantId ?? 'Unknown merchant';
+    const amount = payment?.amountUsd ?? '0';
+    const date = payment?.createdAt ? new Date(payment.createdAt).toISOString() : '';
+    const status = payment?.status ?? 'unknown';
+    const escape = (value: unknown) =>
+      String(value ?? '').replace(/[&<>"']/g, (c) =>
+        ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string,
+      );
+    const html = `<!DOCTYPE html>
+<html lang="en"
