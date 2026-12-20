@@ -20,6 +20,8 @@ import { AdminAlertService } from '../alerts/admin-alert.service';
 import { AdminAlertType } from '../alerts/admin-alert.entity';
 import { EmailService } from '../email/email.service';
 
+import { runWithJobTraceContext } from "../telemetry/queue-trace-context";
+
 export const WEBHOOK_CIRCUIT_FAILURE_THRESHOLD = 5;
 export const WEBHOOK_CIRCUIT_OPEN_MS = 24 * 60 * 60 * 1000;
 
@@ -59,6 +61,10 @@ export class WebhookDeliveryProcessor {
 
   @Process(WEBHOOK_DELIVERY_JOB)
   async process(job: Job<WebhookDeliveryJobData>): Promise<void> {
+    return runWithJobTraceContext(job, "webhook.delivery.process", () => this.processJob(job));
+  }
+
+  private async processJob(job: Job<WebhookDeliveryJobData>): Promise<void> {
     const data = job.data;
 
     // Circuit breaker (#457): skip delivery while the endpoint's circuit is open.
