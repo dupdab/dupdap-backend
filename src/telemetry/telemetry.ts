@@ -16,6 +16,8 @@ export interface TelemetryConfig {
   consoleExporter: boolean;
 }
 
+import { probeOtelExporter } from './otel-exporter-probe';
+
 let sdk: NodeSDK | null = null;
 
 export function readTelemetryConfig(): TelemetryConfig {
@@ -53,6 +55,8 @@ export function startTelemetry(config: TelemetryConfig): NodeSDK | null {
   });
 
   sdk.start();
+  // Non-blocking, time-bounded reachability probe; logs WARN and never throws (#1271).
+  void probeOtelExporter(config.collectorUrl).catch(() => undefined);
   return sdk;
 }
 
