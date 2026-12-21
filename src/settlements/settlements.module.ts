@@ -16,6 +16,8 @@ import { CronModule } from '../cron/cron.module';
 import { RetryModule } from '../retry/retry.module';
 import { SettlementPdfService } from './settlement-pdf.service';
 
+import { CacheModule } from '../cache/cache.module';
+
 @Module({
   imports: [
     TypeOrmModule.forFeature([Settlement, Payment, AuditLog]),
@@ -28,6 +30,7 @@ import { SettlementPdfService } from './settlement-pdf.service';
     AnalyticsModule,
     CronModule,
     RetryModule,
+    CacheModule,
   ],
   controllers: [AdminSettlementsController],
   providers: [SettlementsService, SettlementPdfService],

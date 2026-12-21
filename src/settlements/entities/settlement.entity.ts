@@ -28,6 +28,8 @@ export enum SettlementStatus {
 @Index('IDX_SETTLEMENT_MERCHANT_STATUS', ['merchantId', 'status'])
 @Index('IDX_SETTLEMENT_STATUS_CREATED_AT', ['status', 'createdAt'])
 @Index('IDX_SETTLEMENT_MERCHANT_STATUS_CREATED_AT', ['merchantId', 'status', 'createdAt'])
+// Reconciliation filters by completion date, overall and per merchant (#1216).
+@Index('IDX_SETTLEMENT_MERCHANT_COMPLETED_AT', ['merchantId', 'completedAt'])
 @Check('CHK_SETTLEMENT_FEE_AMOUNT_USD', '"feeAmountUsd" >= 0')
 export class Settlement {
   @PrimaryGeneratedColumn('uuid')
@@ -49,6 +51,14 @@ export class Settlement {
 
   @Column({ type: 'decimal', precision: 18, scale: 6, transformer: numericColumnTransformer })
   feeAmountUsd: string;
+
+  /**
+   * Fee rate (decimal fraction, e.g. 0.015) actually applied when this
+   * settlement was created. Persisted so later fee changes never alter
+   * historical settlements (#1217).
+   */
+  @Column({ type: 'decimal', precision: 10, scale: 6, default: 0.015, transformer: numericColumnTransformer })
+  feeRateApplied: string;
 
   @Column({ type: 'decimal', precision: 18, scale: 6, transformer: numericColumnTransformer })
   netAmountUsd: string;
@@ -81,7 +91,9 @@ export class Settlement {
   @Column({ nullable: true })
   approvedAt: Date;
 
-  @Column({ nullable: true })
+  /** Set when the settlement transitions to COMPLETED (#1214). */
+  @Index('IDX_SETTLEMENT_COMPLETED_AT')
+  @Column({ type: 'timestamp', nullable: true })
   completedAt: Date;
 
   @CreateDateColumn()

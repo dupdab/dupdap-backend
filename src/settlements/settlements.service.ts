@@ -4,6 +4,7 @@ import {
   BadRequestException,
   UnauthorizedException,
   Logger,
+  Optional,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
@@ -36,6 +37,24 @@ import { AnalyticsService } from '../analytics/analytics.service';
 import { CronJobService } from '../cron/cron-job.service';
 import { RetryConfigService } from '../retry/retry-config.service';
 import { FeeCalculationService } from './fee-calculation.service';
+import { CacheService } from '../cache/cache.service';
+
+/** Per-merchant settlement lock (#1215). */
+export const SETTLEMENT_LOCK_TTL_MS = 5 * 60 * 1000;
+export const settlementLockKey = (merchantId: string) => `settlement-lock:${merchantId}`;
+
+/**
+ * Thrown when another settlement for the same merchant holds the lock. The
+ * job fails without side effects and Bull retries it later.
+ */
+export class SettlementLockUnavailableError extends Error {
+  readonly isRetriable = true;
+
+  constructor(readonly merchantId: string, readonly settlementId: string) {
+    super(`Settlement ${settlementId} deferred: merchant ${merchantId} already has a settlement in progress`);
+    this.name = 'SettlementLockUnavailableError';
+  }
+}
 
 const SMALL_BATCH_THRESHOLD_USD = 10;
 const BATCH_FEE_RATE = 0.015;
@@ -108,6 +127,7 @@ export class SettlementsService {
     private readonly cronJobService: CronJobService,
     private readonly retryConfig: RetryConfigService,
     @InjectDataSource() private readonly dataSource?: DataSource,
+    @Optional() private readonly cache?: CacheService,
   ) {
     this.settlementsRepo = settlementsRepo as Repository<Settlement>;
     this.paymentsRepo = paymentsRepo as Repository<Payment>;
@@ -168,7 +188,7 @@ export class SettlementsService {
       if (!payments.length) return null;
 
       const total = payments.reduce((sum, p) => sum + Number(p.amountUsd), 0);
-      const { feeUsd, netUsd } = await this.fees.calculateFee(merchantId, total);
+      const { feeUsd, netUsd, feeRate } = await this.fees.calculateFee(merchantId, total);
 
       const settlement = await manager.save(
         manager.create(Settlement, {
@@ -176,6 +196,7 @@ export class SettlementsService {
           totalAmountUsd: String(total),
           feeAmountUsd: String(feeUsd),
           netAmountUsd: String(netUsd),
+          feeRateApplied: String(feeRate),
         }),
       );
 
@@ -198,7 +219,8 @@ export class SettlementsService {
     const merchant = await manager.findOneOrFail(Merchant, { where: { id: payment.merchantId } });
 
     const totalUsd = Number(payment.amountUsd);
-    const feeUsd = totalUsd * Number(merchant.feeRate);
+    const feeRate = Number(merchant.feeRate);
+    const feeUsd = totalUsd * feeRate;
 
     const settlement = await manager.save(
       manager.create(Settlement, {
@@ -206,6 +228,7 @@ export class SettlementsService {
         totalAmountUsd: totalUsd.toFixed(6),
         feeAmountUsd: feeUsd.toFixed(6),
         netAmountUsd: (totalUsd - feeUsd).toFixed(6),
+        feeRateApplied: feeRate.toFixed(6),
         status: SettlementStatus.PENDING,
       }),
     );
@@ -250,6 +273,7 @@ export class SettlementsService {
           totalAmountUsd: total.toFixed(6),
           feeAmountUsd: fee.toFixed(6),
           netAmountUsd: (total - fee).toFixed(6),
+          feeRateApplied: BATCH_FEE_RATE.toFixed(6),
           fiatCurrency: merchant.settlementCurrency,
           status: SettlementStatus.PROCESSING,
           requiresApproval: false,
@@ -324,6 +348,8 @@ export class SettlementsService {
       totalAmountUsd: payment.amountUsd,
       feeAmountUsd: '0.000000',
       netAmountUsd: payment.amountUsd,
+      // No fee is taken on single-payment initiation.
+      feeRateApplied: '0.000000',
       status: SettlementStatus.PENDING,
     });
 
@@ -362,6 +388,7 @@ export class SettlementsService {
       this.partnerTimeoutCounts.delete(settlement.id);
       settlement.partnerReference = response?.data?.reference;
       settlement.status = SettlementStatus.COMPLETED;
+      settlement.completedAt = new Date();
       await this.settlementsRepo.save(settlement);
     } catch (error) {
       if (this.isTimeoutError(error)) {
@@ -615,7 +642,8 @@ export class SettlementsService {
       if (total < threshold) continue;
 
       const totalAmountUsd = total.toFixed(6);
-      const feeAmountUsd = (total * 0.015).toFixed(6);
+      const feeRateApplied = BATCH_FEE_RATE.toFixed(6);
+      const feeAmountUsd = (total * BATCH_FEE_RATE).toFixed(6);
       const netAmountUsd = (total - Number(feeAmountUsd)).toFixed(6);
 
       const settlement = this.settlementsRepo.create({
@@ -623,6 +651,7 @@ export class SettlementsService {
         totalAmountUsd,
         feeAmountUsd,
         netAmountUsd,
+        feeRateApplied,
         fiatCurrency: 'NGN',
         status: SettlementStatus.PROCESSING,
         requiresApproval: false,
@@ -892,6 +921,25 @@ export class SettlementsService {
       return;
     }
 
+    // One settlement per merchant at a time (#1215): a concurrent job for the
+    // same merchant could read the same confirmed payments and build an
+    // overlapping batch. If the lock is held, defer; Bull retries the job.
+    const lockKey = settlementLockKey(settlement.merchantId);
+    const lockToken = this.cache ? await this.cache.acquireLock(lockKey, SETTLEMENT_LOCK_TTL_MS) : null;
+    if (this.cache && !lockToken) {
+      this.logger.warn(
+        `Settlement ${settlementId} deferred: lock ${lockKey} is held by another settlement; job will be retried`,
+      );
+      throw new SettlementLockUnavailableError(settlement.merchantId, settlementId);
+    }
+    try {
+      await this.completeLockedSettlement(settlement);
+    } finally {
+      if (lockToken) await this.cache!.releaseLock(lockKey, lockToken).catch(() => false);
+    }
+  }
+
+  private async completeLockedSettlement(settlement: Settlement): Promise<void> {
     try {
       await this.executeFiatTransfer(settlement);
       settlement.status = SettlementStatus.COMPLETED;
