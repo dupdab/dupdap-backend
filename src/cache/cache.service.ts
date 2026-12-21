@@ -136,6 +136,15 @@ export class CacheService implements OnModuleInit, OnModuleDestroy {
     await this.redis.set(this.k(key), this.encode(value), 'EX', ttl);
   }
 
+  /**
+   * Best-effort distributed lock: sets the key only if it does not already exist.
+   * Returns true when the lock was acquired by this caller.
+   */
+  async acquireLock(key: string, ttlSeconds: number): Promise<boolean> {
+    const result = await this.redis.set(this.k(key), '1', 'EX', ttlSeconds, 'NX');
+    return result === 'OK';
+  }
+
   async del(key: string): Promise<void> {
     await this.redis.del(this.k(key));
     await this.redis.publish(CACHE_INVALIDATION_CHANNEL, key);
