@@ -10,6 +10,16 @@ import { LoginDto } from './dto/login.dto';
 import type { AuthTokenResponseDto } from './dto/auth-token-response.dto';
 import { CacheService } from '../cache/cache.service';
 
+/**
+ * Hash a password reset token for storage/lookup (#1222).
+ *
+ * Only the SHA-256 digest is persisted, so a leaked `password_reset_tokens`
+ * row cannot be replayed to take over an account.
+ */
+export function hashPasswordResetToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
+
 /** Failed login attempts allowed before the account is locked. */
 export const MAX_FAILED_LOGIN_ATTEMPTS = 5;
 /** How long a lockout lasts, in seconds. */
