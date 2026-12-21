@@ -20,6 +20,9 @@ export const BLACKLIST_NEGATIVE_CACHE_MAX_ENTRIES = 1000;
 /** TTL (ms) for a cached "not blacklisted" answer. */
 export const BLACKLIST_NEGATIVE_CACHE_TTL_MS = 60_000;
 
+/** Default maximum number of concurrent sessions allowed per merchant (#1221). */
+export const DEFAULT_MAX_CONCURRENT_SESSIONS = 5;
+
 interface NegativeCacheEntry {
   expiresAt: number;
 }
