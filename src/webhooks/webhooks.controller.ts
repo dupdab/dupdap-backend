@@ -118,4 +118,10 @@ export class WebhooksController {
   remove(@Param('id') id: string) {
     return this.webhooksService.remove(id);
   }
+
+  @Post(':id/reset-circuit')
+  @ApiOperation({ summary: 'Manually reset the circuit breaker for a webhook endpoint' })
+  resetCircuit(@Param('id') id: string) {
+    return this.webhooksService.resetCircuit(id);
+  }
 }
