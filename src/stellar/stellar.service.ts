@@ -9,9 +9,9 @@ import { StellarTxQueueService } from './stellar-tx-queue.service';
 import { Gauge } from 'prom-client';
 import { CircuitBreaker, CircuitState } from '../common/circuit-breaker';
 import {
-  RPC_CIRCUIT_FAILURE_THRESHOLD,
-  RPC_CIRCUIT_RESET_MS,
   SorobanRpcResilience,
+  getRpcCircuitFailureThreshold,
+  getRpcCircuitResetMs,
   isTransientRpcError,
 } from './soroban-rpc-resilience';
 
@@ -93,10 +93,11 @@ export class StellarService implements OnModuleInit {
       throw new Error(`STELLAR_MIN_FEE must be an integer >= ${StellarSdk.BASE_FEE} stroops`);
     }
 
+    const circuitFailureThreshold = getRpcCircuitFailureThreshold();
     this.horizonBreaker = new CircuitBreaker({
       name: 'stellar-horizon',
-      failureThreshold: RPC_CIRCUIT_FAILURE_THRESHOLD,
-      resetTimeoutMs: RPC_CIRCUIT_RESET_MS,
+      failureThreshold: circuitFailureThreshold,
+      resetTimeoutMs: getRpcCircuitResetMs(),
       isFailure: isTransientRpcError,
       onStateChange: (state) => {
         stellarHorizonCircuitState.set(CIRCUIT_STATE_VALUE[state]);
