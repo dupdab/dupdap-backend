@@ -1,4 +1,5 @@
-import { Controller, Param, Patch, Body, UseGuards, Request, Get } from '@nestjs/common';
+import { Controller, Param, Patch, Body, UseGuards, Request, Get, Res } from '@nestjs/common';
+import type { Response } from 'express';
 import {
   ApiBearerAuth,
   ApiOperation,
@@ -23,6 +24,15 @@ export class MerchantsAdminController {
   constructor(private readonly merchantsService: MerchantsService) {}
 
   @Get('kyc/pending') pendingKyc() { return this.merchantsService.listPendingKyc(); }
+
+  @Get('export/csv')
+  @ApiOperation({ summary: 'Stream all merchants as CSV (admin)' })
+  @ApiResponse({ status: 200, description: 'CSV export' })
+  async exportMerchantsCsv(@Res() res: Response): Promise<void> {
+    res.setHeader('Content-Type', 'text/csv');
+    res.setHeader('Content-Disposition', 'attachment; filename="merchants.csv"');
+    await this.merchantsService.streamMerchantsCsv(res);
+  }
 
   @Patch(':id/kyc') reviewKyc(@Param('id') id: string, @Body('status') status: KycStatus) {
     return this.merchantsService.reviewKyc(id, status);
