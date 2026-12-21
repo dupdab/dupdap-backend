@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards, HttpException, HttpStatus } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
-import { IsArray, IsBoolean, IsOptional, IsString, IsUrl } from 'class-validator';
+import { IsArray, IsBoolean, IsInt, IsOptional, IsString, IsUrl, Max, Min } from 'class-validator';
 import { SuperAdminGuard } from '../auth/super-admin.guard';
 import { WebhooksService } from './webhooks.service';
 
@@ -61,6 +61,19 @@ export class UpdateWebhookDto {
   @IsOptional()
   @IsBoolean()
   active?: boolean;
+
+  @ApiProperty({
+    required: false,
+    minimum: 3000,
+    maximum: 30000,
+    default: 10000,
+    description: 'Outbound delivery timeout in milliseconds (3000–30000, default 10000).',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(3000)
+  @Max(30000)
+  timeoutMs?: number;
 }
 
 @ApiTags('webhooks')

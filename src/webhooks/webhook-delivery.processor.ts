@@ -85,7 +85,7 @@ export class WebhookDeliveryProcessor {
     try {
       const response = await axios.post(data.url, requestBody, {
         headers,
-        timeout: 15000,
+        timeout: current?.timeoutMs ?? 10000,
       });
       this.metrics?.webhookDeliveryDurationSeconds.observe(
         { event: data.event, status: 'success' }, (Date.now() - startedAt) / 1000,
