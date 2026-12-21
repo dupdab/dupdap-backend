@@ -1,4 +1,10 @@
-import { Injectable, Logger, UnauthorizedException, ConflictException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  UnauthorizedException,
+  ConflictException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -9,6 +15,12 @@ import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import type { AuthTokenResponseDto } from './dto/auth-token-response.dto';
 import { CacheService } from '../cache/cache.service';
+import {
+  DEFAULT_DISPOSABLE_EMAIL_DOMAINS,
+  DISPOSABLE_EMAIL_CACHE_KEY,
+  isDisposableDomain,
+  normalizeEmailDomain,
+} from './disposable-email';
 
 /**
  * Hash a password reset token for storage/lookup (#1222).
@@ -119,7 +131,31 @@ export class AuthService {
     private readonly cache: CacheService,
   ) {}
 
+  /** Full blocklist: static defaults plus admin-added domains. */
+  async getDisposableEmailDomains(): Promise<string[]> {
+    const extra = (await this.cache.get<string[]>(DISPOSABLE_EMAIL_CACHE_KEY)) ?? [];
+    return [...new Set([...DEFAULT_DISPOSABLE_EMAIL_DOMAINS, ...extra])];
+  }
+
+  /** Adds a domain to the runtime blocklist. Returns the normalised domain. */
+  async addDisposableEmailDomain(domain: string): Promise<string> {
+    const normalized = normalizeEmailDomain(domain);
+    const extra = (await this.cache.get<string[]>(DISPOSABLE_EMAIL_CACHE_KEY)) ?? [];
+    if (!extra.includes(normalized)) {
+      await this.cache.set(DISPOSABLE_EMAIL_CACHE_KEY, [...extra, normalized]);
+    }
+    return normalized;
+  }
+
   async register(dto: RegisterDto): Promise<AuthTokenResponseDto> {
+    const blocklist = await this.getDisposableEmailDomains();
+    if (isDisposableDomain(dto.email, blocklist)) {
+      throw new UnprocessableEntityException({
+        code: 'DISPOSABLE_EMAIL_NOT_ALLOWED',
+        message: 'Disposable email addresses are not allowed',
+      });
+    }
+
     const existing = await this.merchants.findOne({ where: { email: dto.email } });
     if (existing) throw new ConflictException('Email already registered');
 
