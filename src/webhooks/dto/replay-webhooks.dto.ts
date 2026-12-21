@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsISO8601, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsISO8601, IsOptional, IsString } from 'class-validator';
 
 export class ReplayWebhooksDto {
   @ApiProperty({ example: '2026-10-01T00:00:00.000Z', description: 'Replay window start (ISO 8601)' })
@@ -14,4 +14,14 @@ export class ReplayWebhooksDto {
   @IsOptional()
   @IsString()
   eventType?: string;
+
+  @ApiPropertyOptional({
+    example: false,
+    description:
+      'Admin-only override allowing replay of delivery logs older than 30 days. ' +
+      'Requires super-admin privileges and writes an audit log entry.',
+  })
+  @IsOptional()
+  @IsBoolean()
+  allowStale?: boolean;
 }
