@@ -4,6 +4,8 @@ import {
   BadRequestException,
   UnauthorizedException,
   Logger,
+  UnprocessableEntityException,
+  Optional,
 } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
@@ -36,6 +38,12 @@ import { AnalyticsService } from '../analytics/analytics.service';
 import { CronJobService } from '../cron/cron-job.service';
 import { RetryConfigService } from '../retry/retry-config.service';
 import { FeeCalculationService } from './fee-calculation.service';
+import { partnerCallbackLogFields } from './partner-callback-logging';
+import { RuntimeConfigService } from '../runtime-config/runtime-config.service';
+
+/** RuntimeConfig key for the single-settlement cap, adjustable without redeploy (#1213). */
+export const MAX_SINGLE_SETTLEMENT_KEY = 'settlements.max_single_settlement_usd';
+export const DEFAULT_MAX_SINGLE_SETTLEMENT_USD = 500_000;
 
 const SMALL_BATCH_THRESHOLD_USD = 10;
 const BATCH_FEE_RATE = 0.015;
@@ -108,6 +116,7 @@ export class SettlementsService {
     private readonly cronJobService: CronJobService,
     private readonly retryConfig: RetryConfigService,
     @InjectDataSource() private readonly dataSource?: DataSource,
+    @Optional() private readonly runtimeConfig?: RuntimeConfigService,
   ) {
     this.settlementsRepo = settlementsRepo as Repository<Settlement>;
     this.paymentsRepo = paymentsRepo as Repository<Payment>;
@@ -118,6 +127,58 @@ export class SettlementsService {
   private readonly paymentsRepo: Repository<Payment>;
   private readonly auditLogRepo: Repository<AuditLog>;
   private readonly logger = new Logger(SettlementsService.name);
+
+  // ── Single-settlement cap (#1213) ──────────────────────────────────────────
+
+  /**
+   * Maximum gross USD for one settlement: RuntimeConfig
+   * `settlements.max_single_settlement_usd`, else env MAX_SINGLE_SETTLEMENT_USD,
+   * else $500,000.
+   */
+  async getMaxSingleSettlementUsd(): Promise<number> {
+    const envValue = Number(this.config?.get?.('MAX_SINGLE_SETTLEMENT_USD'));
+    const fallback = Number.isFinite(envValue) && envValue > 0 ? envValue : DEFAULT_MAX_SINGLE_SETTLEMENT_USD;
+    let configured: unknown;
+    try {
+      configured = await this.runtimeConfig?.get<number | string>(MAX_SINGLE_SETTLEMENT_KEY);
+    } catch {
+      configured = undefined;
+    }
+    const parsed = Number(configured);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+  }
+
+  /** Rejects with 422 when a settlement's gross amount exceeds the platform cap. */
+  async assertWithinSettlementCap(grossUsd: number | string, merchantId?: string): Promise<void> {
+    const gross = Number(grossUsd);
+    const cap = await this.getMaxSingleSettlementUsd();
+    if (Number.isFinite(gross) && gross > cap) {
+      throw new UnprocessableEntityException({
+        code: 'SETTLEMENT_EXCEEDS_MAX_AMOUNT',
+        message: `Settlement gross amount ${gross.toFixed(2)} USD exceeds the maximum single settlement of ${cap.toFixed(2)} USD`,
+        grossAmountUsd: gross,
+        maxSingleSettlementUsd: cap,
+        merchantId: merchantId ?? null,
+      });
+    }
+  }
+
+  /**
+   * Scheduled batching must not abort every merchant because one batch is too
+   * large: an over-cap batch is skipped (payments stay CONFIRMED) and logged.
+   */
+  private async withinCapForBatch(totalUsd: number, merchantId: string): Promise<boolean> {
+    try {
+      await this.assertWithinSettlementCap(totalUsd, merchantId);
+      return true;
+    } catch (error) {
+      if (error instanceof UnprocessableEntityException) {
+        this.logger.warn(`Skipping settlement batch for merchant ${merchantId}: ${(error as Error).message}`);
+        return false;
+      }
+      throw error;
+    }
+  }
 
   // ── Queue depth monitoring (#830) ──────────────────────────────────────────
 
@@ -168,6 +229,7 @@ export class SettlementsService {
       if (!payments.length) return null;
 
       const total = payments.reduce((sum, p) => sum + Number(p.amountUsd), 0);
+      await this.assertWithinSettlementCap(total, merchantId);
       const { feeUsd, netUsd } = await this.fees.calculateFee(merchantId, total);
 
       const settlement = await manager.save(
@@ -198,6 +260,7 @@ export class SettlementsService {
     const merchant = await manager.findOneOrFail(Merchant, { where: { id: payment.merchantId } });
 
     const totalUsd = Number(payment.amountUsd);
+    await this.assertWithinSettlementCap(totalUsd, payment.merchantId);
     const feeUsd = totalUsd * Number(merchant.feeRate);
 
     const settlement = await manager.save(
@@ -241,6 +304,7 @@ export class SettlementsService {
     for (const [merchantId, group] of byMerchant) {
       const total = group.reduce((sum, p) => sum + Number(p.amountUsd), 0);
       if (total < SMALL_BATCH_THRESHOLD_USD) continue;
+      if (!(await this.withinCapForBatch(total, merchantId))) continue;
 
       const fee = total * BATCH_FEE_RATE;
       const merchant = await this.merchantsService.findOne(merchantId);
@@ -318,6 +382,7 @@ export class SettlementsService {
   ): Promise<Settlement> {
     const settlementsRepo = manager.getRepository(Settlement);
     const paymentsRepo = manager.getRepository(Payment);
+    await this.assertWithinSettlementCap(payment.amountUsd, payment.merchantId);
 
     const settlement = settlementsRepo.create({
       merchantId: payment.merchantId,
@@ -613,6 +678,7 @@ export class SettlementsService {
     for (const [merchantId, payments] of byMerchant) {
       const total = payments.reduce((sum, p) => sum + Number(p.amountUsd), 0);
       if (total < threshold) continue;
+      if (!(await this.withinCapForBatch(total, merchantId))) continue;
 
       const totalAmountUsd = total.toFixed(6);
       const feeAmountUsd = (total * 0.015).toFixed(6);
@@ -713,13 +779,16 @@ export class SettlementsService {
     rawBody?: Buffer | string,
   ): Promise<{ success: boolean }> {
     this.verifyPartnerSignature(signature, rawBody, payload);
+    // Log only safe fields — never the body, which may carry secrets (#1212).
+    const logFields = partnerCallbackLogFields(payload);
+    this.logger.log('Partner callback received', logFields);
 
     const settlement = await this.settlementsRepo.findOne({
       where: { id: payload.reference },
       relations: ['payments'],
     });
     if (!settlement) {
-      this.logger.warn('Partner callback for unknown settlement', { reference: payload.reference });
+      this.logger.warn('Partner callback for unknown settlement', logFields);
       return;
     }
     if (
@@ -776,9 +845,7 @@ export class SettlementsService {
     payload: PartnerCallbackPayload,
   ): void {
     if (!signature) {
-      this.logger.warn('[SECURITY] Partner callback missing X-Partner-Signature header', {
-        reference: payload?.reference,
-      });
+      this.logger.warn('[SECURITY] Partner callback missing X-Partner-Signature header', partnerCallbackLogFields(payload));
       throw new UnauthorizedException('Missing signature');
     }
 
@@ -802,9 +869,7 @@ export class SettlementsService {
     }
 
     if (!valid) {
-      this.logger.warn('[SECURITY] Partner callback signature mismatch — possible forgery', {
-        reference: payload?.reference,
-      });
+      this.logger.warn('[SECURITY] Partner callback signature mismatch — possible forgery', partnerCallbackLogFields(payload));
       throw new UnauthorizedException('Invalid signature');
     }
   }

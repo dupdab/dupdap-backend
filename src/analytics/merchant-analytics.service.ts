@@ -204,6 +204,7 @@ export class MerchantAnalyticsService {
                m.country
              FROM merchants m
              LEFT JOIN payments p ON m.id = p."merchantId"
+               AND p."deletedAt" IS NULL
                AND p."createdAt" >= $1
                AND p.status IN ('confirmed', 'settling', 'settled')
              WHERE m.status = 'active'

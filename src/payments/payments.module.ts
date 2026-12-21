@@ -3,6 +3,7 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { ConfigModule } from '@nestjs/config';
 import { PaymentsService } from './payments.service';
 import { PaymentsController, PublicPaymentController } from './payments.controller';
+import { PaymentsAdminController } from './payments-admin.controller';
 import { Payment } from './entities/payment.entity';
 import { PaymentEvent } from './entities/payment-event.entity';
 import { PaymentDispute } from './entities/payment-dispute.entity';
@@ -44,7 +45,7 @@ import { PrometheusModule } from '../prometheus/prometheus.module';
     SorobanModule,
     AnalyticsModule,
   ],
-  controllers: [PaymentsController, PublicPaymentController, DisputesController],
+  controllers: [PaymentsController, PublicPaymentController, DisputesController, PaymentsAdminController],
   providers: [PaymentsService, DisputesService, PaymentExpiryService, IdempotencyInterceptor, PaymentEscrowService, PaymentsSorobanListener, TransactionLimitsService, PaymentCreationRateLimitService],
   exports: [PaymentsService],
 })

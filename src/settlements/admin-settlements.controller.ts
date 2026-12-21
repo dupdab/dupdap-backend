@@ -7,7 +7,11 @@ import {
   Query,
   UseGuards,
   NotFoundException,
+  Req,
+  Res,
+  ParseUUIDPipe,
 } from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiResponse, ApiQuery } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt.guard';
 import { RolesGuard } from '../auth/guards/roles.guard';
@@ -16,6 +20,7 @@ import { MerchantRole } from '../merchants/entities/merchant.entity';
 import { AdminTwoFactorGuard } from '../auth/guards/admin-two-factor.guard';
 import { IpAllowlistGuard } from '../security/ip-allowlist.guard';
 import { SettlementsService } from './settlements.service';
+import { SettlementCsvExportService } from './settlement-csv-export.service';
 import { Settlement, SettlementStatus } from './entities/settlement.entity';
 import { AuditLog } from '../audit/entities/audit-log.entity';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -43,7 +48,31 @@ export class AdminSettlementsController {
     private readonly settlementsService: SettlementsService,
     @InjectRepository(AuditLog)
     private readonly auditLogRepo: Repository<AuditLog>,
+    private readonly csvExports: SettlementCsvExportService,
   ) {}
+
+  @Get('export/:merchantId')
+  @ApiOperation({
+    summary: 'Export a merchant\'s settlements as CSV with full bank account numbers (audited)',
+    description:
+      'Unlike the merchant export, account numbers are not masked. Every call is recorded in the audit log.',
+  })
+  @ApiParam({ name: 'merchantId', description: 'Merchant UUID' })
+  @ApiQuery({ name: 'from', required: false, description: 'YYYY-MM-DD' })
+  @ApiQuery({ name: 'to', required: false, description: 'YYYY-MM-DD' })
+  async exportFull(
+    @Param('merchantId', ParseUUIDPipe) merchantId: string,
+    @Query('from') from: string | undefined,
+    @Query('to') to: string | undefined,
+    @Req() req: Request & { user?: { id?: string; email?: string } },
+    @Res() res: Response,
+  ) {
+    const actor = req.user?.id ?? req.user?.email ?? 'unknown-admin';
+    const { csv } = await this.csvExports.adminExport(merchantId, from, to, actor, req.ip);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="settlements-${merchantId}.csv"`);
+    res.send(csv);
+  }
 
   @Post(':id/approve')
   @Roles(MerchantRole.SUPERADMIN)
