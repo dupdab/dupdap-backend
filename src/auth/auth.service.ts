@@ -267,7 +267,24 @@ export class AuthService {
     });
 
     if (!merchant?.apiKeyHash) return null;
-    return (await bcrypt.compare(rawKey, merchant.apiKeyHash)) ? merchant : null;
+    if (!(await bcrypt.compare(rawKey, merchant.apiKeyHash))) return null;
+
+    this.touchApiKeyLastUsed(merchant.id);
+    return merchant;
+  }
+
+  /**
+   * Fire-and-forget update of the API key last-used timestamp (#1224).
+   * Never blocks or fails the auth request.
+   */
+  private touchApiKeyLastUsed(merchantId: string): void {
+    void this.merchants
+      .update({ id: merchantId }, { apiKeyLastUsedAt: new Date() })
+      .catch((err) =>
+        this.logger.warn(
+          `Failed to update apiKeyLastUsedAt for merchant ${merchantId}: ${err?.message ?? err}`,
+        ),
+      );
   }
 
   private async registerFailedLogin(email: string): Promise<void> {

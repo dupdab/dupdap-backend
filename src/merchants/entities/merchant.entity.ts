@@ -291,6 +291,10 @@ export class Merchant {
   @Column({ type: 'timestamptz', nullable: true, default: null })
   apiKeyExpiresAt: Date | null;
 
+  /** UTC timestamp of the last successful API key authentication. Null means never used. */
+  @Column({ name: 'api_key_last_used_at', type: 'timestamptz', nullable: true, default: null })
+  apiKeyLastUsedAt: Date | null;
+
   /** Set to the timestamp when the 14-day expiry-reminder email was sent. Null means not yet sent. */
   @Column({ type: 'timestamptz', nullable: true, default: null })
   apiKeyExpirySentAt: Date | null;
