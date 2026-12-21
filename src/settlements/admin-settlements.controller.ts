@@ -7,6 +7,7 @@ import {
   Query,
   UseGuards,
   NotFoundException,
+  BadRequestException,
 } from '@nestjs/common';
 import { ApiTags, ApiBearerAuth, ApiOperation, ApiParam, ApiResponse, ApiQuery } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../auth/guards/jwt.guard';
@@ -24,6 +25,14 @@ import { Repository } from 'typeorm';
 interface ApproveRejectBody {
   adminId: string;
 }
+
+interface BulkApproveBody {
+  adminId: string;
+  settlementIds: string[];
+}
+
+/** Maximum number of settlement IDs accepted by a single bulk approval request (#1218). */
+export const MAX_BULK_APPROVE_IDS = 100;
 
 interface PaginatedSettlementsDto {
   data: Settlement[];
@@ -60,6 +69,30 @@ export class AdminSettlementsController {
     const adminId = body.adminId;
     if (!adminId) throw new NotFoundException('adminId is required');
     return this.settlementsService.approveSettlement(id, adminId);
+  }
+
+  @Post('bulk/approve')
+  @Roles(MerchantRole.SUPERADMIN)
+  @ApiOperation({ summary: 'Approve up to 100 pending-approval settlements in one request (SUPERADMIN only)' })
+  @ApiResponse({ status: 200, description: 'Bulk approval result with total approved count' })
+  @ApiResponse({ status: 400, description: 'Too many settlement IDs (max 100) or invalid payload' })
+  @ApiResponse({ status: 403, description: 'SUPERADMIN role required' })
+  async bulkApprove(@Body() body: BulkApproveBody) {
+    const adminId = body?.adminId;
+    if (!adminId) throw new NotFoundException('adminId is required');
+
+    const settlementIds = Array.isArray(body?.settlementIds) ? body.settlementIds : [];
+    if (settlementIds.length === 0) {
+      throw new BadRequestException('settlementIds must contain at least one settlement ID');
+    }
+    if (settlementIds.length > MAX_BULK_APPROVE_IDS) {
+      throw new BadRequestException(
+        `Cannot approve more than ${MAX_BULK_APPROVE_IDS} settlements per request`,
+      );
+    }
+
+    const results = await this.settlementsService.bulkApproveSettlements(settlementIds, adminId);
+    return { totalApproved: results.approvedCount, results: results.results };
   }
 
   @Post(':id/reject')

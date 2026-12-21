@@ -467,6 +467,31 @@ export class SettlementsService {
     return { success: true, settlement };
   }
 
+  async bulkApproveSettlements(
+    settlementIds: string[],
+    adminId: string,
+  ): Promise<{ approvedCount: number; results: SettlementDecisionResult[] }> {
+    const results: SettlementDecisionResult[] = [];
+    for (const settlementId of settlementIds) {
+      results.push(await this.approveSettlement(settlementId, adminId));
+    }
+
+    const approvedCount = results.filter((r) => r.success).length;
+    await this.writeAuditLog({
+      actor: adminId,
+      action: 'SETTLEMENT_BULK_APPROVED',
+      resourceType: 'settlement',
+      resourceId: 'bulk',
+      details: {
+        requestedCount: settlementIds.length,
+        totalApproved: approvedCount,
+        settlementIds,
+      },
+    });
+
+    return { approvedCount, results };
+  }
+
   async rejectSettlement(settlementId: string, adminId: string): Promise<SettlementDecisionResult> {
     const settlement = await this.settlementsRepo.findOne({
       where: { id: settlementId },
