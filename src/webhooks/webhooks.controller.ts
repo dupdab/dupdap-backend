@@ -38,6 +38,16 @@ export class CreateWebhookDto {
   active?: boolean;
 }
 
+export class SendTestWebhookDto {
+  @ApiProperty({
+    required: false,
+    description: 'Target a single webhook endpoint by id instead of all subscribed endpoints.',
+  })
+  @IsOptional()
+  @IsString()
+  webhookId?: string;
+}
+
 export class UpdateWebhookDto {
   @ApiProperty({ required: false })
   @IsOptional()
@@ -118,6 +128,17 @@ export class WebhooksController {
     }
 
     return this.webhooksService.create(dto);
+  }
+
+  @Post('test')
+  @ApiOperation({
+    summary: 'Send a signed webhook.test event to subscribed webhooks',
+    description:
+      'Delivers a signed `webhook.test` event only to active webhooks subscribed to ' +
+      '`webhook.test` or to all events (`*`). Pass `webhookId` to target a single endpoint.',
+  })
+  async sendTest(@Body() dto: SendTestWebhookDto) {
+    return this.webhooksService.sendTestEvent(dto?.webhookId);
   }
 
   @Patch(':id')
