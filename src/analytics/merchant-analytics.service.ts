@@ -242,16 +242,19 @@ export class MerchantAnalyticsService {
   }
 
   async getPaymentFunnel(query: PaymentFunnelQueryDto): Promise<PaymentFunnelResponse> {
-    const { startDate, endDate, network } = query;
+    const { startDate, endDate, network, timezone } = query;
     const start = startDate ? new Date(startDate) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const end = endDate ? new Date(endDate) : new Date();
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
       throw new BadRequestException('Invalid analytics date range');
     }
+    if (timezone !== undefined && !this.isValidTimezone(timezone)) {
+      throw new BadRequestException(`Invalid timezone: ${timezone}`);
+    }
     const cacheKey = this.analyticsCacheKey({
       merchantId: 'admin',
       endpoint: 'payment-funnel',
-      dateRange: `${start.toISOString()}-${end.toISOString()}:${network ?? 'all'}`,
+      dateRange: `${start.toISOString()}-${end.toISOString()}:${network ?? 'all'}:${timezone ?? 'utc'}`,
     });
 
     const { value } = await this.cache.getOrSet(
@@ -271,6 +274,14 @@ export class MerchantAnalyticsService {
           rawQb.andWhere('p.network = :network', { network });
         }
 
+        if (timezone) {
+          rawQb
+            .addSelect(`DATE(p."createdAt" AT TIME ZONE :timezone)`, 'day')
+            .addGroupBy(`DATE(p."createdAt" AT TIME ZONE :timezone)`)
+            .orderBy(`DATE(p."createdAt" AT TIME ZONE :timezone)`, 'ASC')
+            .setParameter('timezone', timezone);
+        }
+
         const data = await rawQb.getRawOne();
 
         const created = parseInt(data.created);
@@ -279,6 +290,10 @@ export class MerchantAnalyticsService {
         const settled = parseInt(data.settled);
         const failed = parseInt(data.failed);
         const expired = parseInt(data.expired);
+
+        const daily = timezone
+          ? await this.getPaymentFunnelDailyBuckets(rawQb, timezone)
+          : undefined;
 
         // Calculate stages with percentages and drop-offs
         const stages: FunnelStage[] = [
