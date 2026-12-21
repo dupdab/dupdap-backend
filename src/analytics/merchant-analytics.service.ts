@@ -65,6 +65,8 @@ export interface FunnelStage {
 export interface PaymentFunnelResponse {
   stages: FunnelStage[];
   totalCreated: number;
+  conversionRate: number;
+  trueConversionRate: number;
   period: {
     startDate: string;
     endDate: string;
@@ -318,9 +320,23 @@ export class MerchantAnalyticsService {
           },
         ];
 
+        // Conversion rate over all created payments (legacy metric).
+        const conversionRate =
+          created > 0 ? Number(((settled / created) * 100).toFixed(2)) : 0;
+
+        // True conversion rate: denominator only counts payments that reached
+        // CONFIRMED or later (excludes cancelled/expired/failed/pending).
+        const reachedConfirmed = confirmed;
+        const trueConversionRate =
+          reachedConfirmed > 0
+            ? Number(((settled / reachedConfirmed) * 100).toFixed(2))
+            : 0;
+
         return {
           stages,
           totalCreated: created,
+          conversionRate,
+          trueConversionRate,
           period: {
             startDate: start.toISOString(),
             endDate: end.toISOString(),
