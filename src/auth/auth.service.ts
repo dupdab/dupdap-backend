@@ -185,6 +185,62 @@ export class AuthService {
     return { accessToken: this.signToken(merchant.id, merchant.email, merchant.role), merchant };
   }
 
+  /** Number of single-use TOTP recovery codes issued when 2FA is enabled. */
+  static readonly RECOVERY_CODE_COUNT = 8;
+
+  /**
+   * Generate 8 single-use TOTP recovery codes, store only their bcrypt hashes
+   * on the merchant, and return the plaintext codes once (#1220).
+   */
+  async generateTotpRecoveryCodes(merchantId: string): Promise<string[]> {
+    const codes = Array.from({ length: AuthService.RECOVERY_CODE_COUNT }, () =>
+      randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase(),
+    );
+    const hashes = await Promise.all(codes.map((code) => bcrypt.hash(code, 10)));
+
+    await this.merchants.update(merchantId, { totpRecoveryCodeHashes: hashes });
+
+    return codes;
+  }
+
+  /**
+   * Consume a single-use TOTP recovery code and issue a JWT (#1220).
+   * The matching hash is removed so the code cannot be reused.
+   */
+  async recoverWithTotpCode(email: string, code: string): Promise<AuthTokenResponseDto> {
+    const normalized = email.toLowerCase();
+    const merchant = await this.merchants.findOne({
+      where: { email: normalized },
+      select: ['id', 'email', 'role', 'status', 'suspended', 'totpRecoveryCodeHashes'],
+    });
+
+    if (!merchant || !merchant.totpRecoveryCodeHashes?.length) {
+      throw new UnauthorizedException('Invalid recovery code');
+    }
+
+    if (merchant.status === MerchantStatus.SUSPENDED || merchant.suspended) {
+      throw new UnauthorizedException('Account suspended');
+    }
+
+    const hashes = merchant.totpRecoveryCodeHashes;
+    let matchedIndex = -1;
+    for (let i = 0; i < hashes.length; i += 1) {
+      if (await bcrypt.compare(code, hashes[i])) {
+        matchedIndex = i;
+        break;
+      }
+    }
+
+    if (matchedIndex === -1) {
+      throw new UnauthorizedException('Invalid recovery code');
+    }
+
+    const remaining = hashes.filter((_, i) => i !== matchedIndex);
+    await this.merchants.update(merchant.id, { totpRecoveryCodeHashes: remaining });
+
+    return { accessToken: this.signToken(merchant.id, merchant.email, merchant.role), merchant };
+  }
+
   /** Revoke a session and invalidate its cached negative lookup immediately. */
   async logout(jti: string, ttlSeconds: number): Promise<void> {
     this.negativeBlacklistCache.delete(jti);

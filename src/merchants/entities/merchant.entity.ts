@@ -362,6 +362,11 @@ export class Merchant {
   @Column({ default: false })
   totpEnabled: boolean;
 
+  /** Bcrypt hashes of single-use TOTP recovery codes (#1220). */
+  @Exclude()
+  @Column({ name: 'totp_recovery_code_hashes', type: 'text', array: true, default: () => "'{}'" })
+  totpRecoveryCodeHashes: string[];
+
   @Column({ nullable: true, type: 'text' })
   allowedIps: string | null;
 
