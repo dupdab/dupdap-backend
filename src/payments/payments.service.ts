@@ -13,12 +13,18 @@ import { DataSource, Repository } from 'typeorm';
 import { v4 as uuidv4 } from 'uuid';
 import * as QRCode from 'qrcode';
 import * as StellarSdk from '@stellar/stellar-sdk';
+import * as crypto from 'crypto';
 import Big from 'big.js';
 import { Payment, PaymentStatus } from './entities/payment.entity';
 import { PaymentEvent, PaymentEventType } from './entities/payment-event.entity';
 import { CreatePaymentDto } from './dto/create-payment.dto';
 import { RefundPaymentDto } from './dto/refund-payment.dto';
-import { BatchCreatePaymentDto, BatchPaymentResultDto } from './dto/batch-create-payment.dto';
+import {
+  BatchCreatePaymentDto,
+  BatchPaymentItemDto,
+  BatchPaymentResultDto,
+  BatchPaymentResultItemDto,
+} from './dto/batch-create-payment.dto';
 import { PaymentStatsDto } from './dto/payment-stats.dto';
 import { StellarService } from '../stellar/stellar.service';
 import { WebhooksService } from '../webhooks/webhooks.service';
@@ -30,10 +36,18 @@ import { AnalyticsService } from '../analytics/analytics.service';
 import { AmlService } from '../aml/aml.service';
 import { TransactionLimitsService } from './transaction-limits.service';
 import { PaymentConfirmedEventDto } from '../stellar/soroban-event.dto';
+import { Settlement, SettlementStatus } from '../settlements/entities/settlement.entity';
+import { CacheService } from '../cache/cache.service';
+import { IDEMPOTENCY_TTL } from './idempotency.interceptor';
 
 const DEFAULT_EXPIRY_MINUTES = 30;
 const MAX_EXPIRY_MINUTES = 1440;
 const MAX_PAGE_LIMIT = 100;
+/** Settlement states in which funds are still moving; cancelling would orphan the settlement. */
+const IN_FLIGHT_SETTLEMENT_STATUSES: readonly SettlementStatus[] = [
+  SettlementStatus.PENDING,
+  SettlementStatus.PROCESSING,
+];
 
 // Events emitted per payment in a batch — mirrors contract PaymentCreated events
 export interface PaymentCreatedEvent {
@@ -65,6 +79,8 @@ export class PaymentsService {
     private txLimits?: TransactionLimitsService,
     @Optional()
     private aml?: AmlService,
+    @Optional()
+    private cache?: CacheService,
   ) {}
 
   /**
@@ -278,16 +294,46 @@ export class PaymentsService {
   }
 
   /**
-   * Creates up to 20 payments atomically. Every item is validated up front and
-   * registered in the escrow contract; the records are then persisted with a
-   * single repository save (one transaction). If validation or any escrow
+   * Creates up to 20 payments. Every item is validated up front, then
+   * idempotency is checked per item (#1205): a duplicate item is answered from
+   * its cached result while the new items in the same batch are still created.
+   * New items are registered in the escrow contract and persisted with a single
+   * repository save (one transaction); if validation or any escrow
    * registration fails, nothing is persisted.
    */
-  async createBatch(merchantId: string, dto: BatchCreatePaymentDto): Promise<BatchPaymentResultDto> {
+  async createBatch(
+    merchantId: string,
+    dto: BatchCreatePaymentDto,
+    requestId?: string,
+  ): Promise<BatchPaymentResultDto> {
     dto.payments.forEach((item, i) => this.validateBatchItem(item, i));
 
+    const keys = dto.payments.map((item) => this.batchItemIdempotencyKey(merchantId, item, requestId));
+    const results: (BatchPaymentResultItemDto | null)[] = await Promise.all(
+      keys.map(async (key) => {
+        if (!key || !this.cache) return null;
+        const cached = await this.cache.get<BatchPaymentResultItemDto>(key);
+        return cached ? { ...cached, duplicate: true } : null;
+      }),
+    );
+
+    // Items repeated inside this batch are created once; later copies reuse that result.
+    const firstIndexByKey = new Map<string, number>();
+    const newIndexes: number[] = [];
+    const repeatOf = new Map<number, number>();
+    keys.forEach((key, i) => {
+      if (results[i]) return;
+      if (key && firstIndexByKey.has(key)) {
+        repeatOf.set(i, firstIndexByKey.get(key)!);
+        return;
+      }
+      if (key) firstIndexByKey.set(key, i);
+      newIndexes.push(i);
+    });
+
     const records: Payment[] = [];
-    for (const [i, item] of dto.payments.entries()) {
+    for (const i of newIndexes) {
+      const item = dto.payments[i];
       await this.txLimits?.checkAndIncrement(merchantId);
       try {
         records.push(
@@ -306,20 +352,56 @@ export class PaymentsService {
     }
 
     // shortcut: escrow entries live in memory and cannot be un-registered if the save below fails; revisit when escrow is on-chain.
-    const saved = await this.paymentsRepo.save(records);
-    for (const p of saved) {
+    const saved = records.length ? await this.paymentsRepo.save(records) : [];
+    for (const [n, p] of saved.entries()) {
       this.logger.log(`PaymentCreated ${p.id} merchant=${merchantId} (batch)`);
-    }
-    return {
-      paymentIds: saved.map((p) => p.id),
-      count: saved.length,
-      items: saved.map((p) => ({
+      const i = newIndexes[n];
+      const result: BatchPaymentResultItemDto = {
         paymentId: p.id,
         reference: p.reference,
         stellarUri: this.buildStellarUri(p),
         qrCode: p.qrCode,
-      })),
+        duplicate: false,
+      };
+      results[i] = result;
+      if (keys[i] && this.cache) {
+        await this.cache.set(keys[i]!, result, { ttlSeconds: IDEMPOTENCY_TTL });
+      }
+    }
+    for (const [i, original] of repeatOf) {
+      results[i] = { ...(results[original] as BatchPaymentResultItemDto), duplicate: true };
+    }
+
+    const items = results as BatchPaymentResultItemDto[];
+    const duplicateCount = items.filter((item) => item.duplicate).length;
+    return {
+      paymentIds: items.map((item) => item.paymentId),
+      count: items.length,
+      createdCount: items.length - duplicateCount,
+      duplicateCount,
+      items,
     };
+  }
+
+  /**
+   * Cache key identifying one batch item. Uses the item's own idempotencyKey,
+   * or else the request's X-Request-ID plus a hash of the item's contents, so a
+   * retried batch with extra items only replays the items it already sent.
+   * Returns null when the item cannot be identified (no key and no request id).
+   */
+  private batchItemIdempotencyKey(
+    merchantId: string,
+    item: BatchPaymentItemDto,
+    requestId?: string,
+  ): string | null {
+    if (item.idempotencyKey) {
+      return `batch-item-dedup:${merchantId}:key:${item.idempotencyKey}`;
+    }
+    if (!requestId) return null;
+    const contents: Partial<BatchPaymentItemDto> = { ...item };
+    delete contents.idempotencyKey;
+    const hash = crypto.createHash('sha256').update(JSON.stringify(contents)).digest('hex');
+    return `batch-item-dedup:${merchantId}:req:${requestId}:${hash}`;
   }
 
   async refund(
@@ -464,6 +546,7 @@ export class PaymentsService {
 
   async cancel(id: string, merchantId: string): Promise<Payment> {
     const payment = await this.findOne(id, merchantId);
+    await this.assertNoSettlementInProgress(payment);
     if (payment.status !== PaymentStatus.PENDING) {
       throw new BadRequestException('Only pending payments can be cancelled');
     }
@@ -473,6 +556,24 @@ export class PaymentsService {
     await this.recordEvent(id, PaymentEventType.CANCELLED, previous, saved.status, merchantId);
     await this.webhooks.dispatch(merchantId, 'payment.cancelled', { id, reference: saved.reference });
     return saved;
+  }
+
+  /**
+   * Rejects with 409 when the payment is linked to a settlement that is still
+   * PENDING or PROCESSING, so a cancel can never orphan an in-flight settlement.
+   */
+  private async assertNoSettlementInProgress(payment: Payment): Promise<void> {
+    if (!payment.settlementId) return;
+    const settlement = await this.dataSource
+      .getRepository(Settlement)
+      .findOne({ where: { id: payment.settlementId } });
+    if (settlement && IN_FLIGHT_SETTLEMENT_STATUSES.includes(settlement.status)) {
+      throw new ConflictException({
+        code: 'SETTLEMENT_IN_PROGRESS',
+        message: 'Payment cannot be cancelled while its settlement is in progress',
+        settlementId: settlement.id,
+      });
+    }
   }
 
   /** Fraud hold: blocks refund and settlement until released. Prior status is kept in metadata. */

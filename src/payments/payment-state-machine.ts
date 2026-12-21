@@ -19,7 +19,9 @@ export class InvalidStateTransitionException extends Error {
 
 const ALLOWED_TRANSITIONS: Readonly<Record<PaymentStatus, readonly PaymentStatus[]>> = {
   [PaymentStatus.PENDING]: [PaymentStatus.CONFIRMED, PaymentStatus.FAILED, PaymentStatus.CANCELLED],
-  [PaymentStatus.CONFIRMED]: [PaymentStatus.SETTLING, PaymentStatus.FAILED, PaymentStatus.CANCELLED],
+  // Funds have been deposited once CONFIRMED: the only way forward is settlement.
+  // Cancelling (or failing) here would strand the customer's deposit.
+  [PaymentStatus.CONFIRMED]: [PaymentStatus.SETTLING],
   [PaymentStatus.SETTLING]: [PaymentStatus.SETTLED, PaymentStatus.FAILED],
   [PaymentStatus.SETTLED]: [],
   [PaymentStatus.FAILED]: [],

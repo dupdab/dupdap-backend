@@ -1,12 +1,18 @@
-import { Injectable, NotFoundException, BadRequestException } from '@nestjs/common';
+import { Injectable, NotFoundException, BadRequestException, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThanOrEqual, Repository } from 'typeorm';
-import { Payment } from './entities/payment.entity';
+import { Payment, PaymentStatus } from './entities/payment.entity';
 import { DisputeStatus, PaymentDispute } from './entities/payment-dispute.entity';
 import { Cron } from '@nestjs/schedule';
 import { AdminAlertService } from '../alerts/admin-alert.service';
 import { AdminAlertType } from '../alerts/admin-alert.entity';
 import { SettlementsService } from '../settlements/settlements.service';
+
+/** Only payments with a completed settlement have something to contest. */
+export const DISPUTABLE_PAYMENT_STATUSES: readonly PaymentStatus[] = [
+  PaymentStatus.SETTLED,
+  PaymentStatus.PARTIALLY_REFUNDED,
+];
 
 @Injectable()
 export class DisputesService {
@@ -21,6 +27,13 @@ export class DisputesService {
     if (!payment) throw new NotFoundException('Payment not found');
     if (!merchantId && (!customerEmail || payment.customerEmail?.toLowerCase() !== customerEmail.toLowerCase())) throw new NotFoundException('Payment not found');
     if (merchantId && payment.merchantId !== merchantId) throw new NotFoundException('Payment not found');
+    if (!DISPUTABLE_PAYMENT_STATUSES.includes(payment.status)) {
+      throw new UnprocessableEntityException({
+        code: 'DISPUTE_INVALID_STATUS',
+        message: `Only ${DISPUTABLE_PAYMENT_STATUSES.join(' or ')} payments can be disputed; this payment is ${payment.status}`,
+        paymentStatus: payment.status,
+      });
+    }
     const duplicate = await this.disputes.findOne({ where: { paymentId, status: DisputeStatus.OPEN } });
     if (duplicate) throw new BadRequestException('An open dispute already exists for this payment');
     const slaHours = Number(process.env.PAYMENT_DISPUTE_SLA_HOURS ?? 48);

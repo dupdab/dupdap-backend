@@ -11,7 +11,7 @@ import * as crypto from 'crypto';
 import { ConflictException } from '@nestjs/common';
 import { CacheService } from '../cache/cache.service';
 
-const IDEMPOTENCY_TTL = 300;
+export const IDEMPOTENCY_TTL = 300;
 
 @Injectable()
 export class IdempotencyInterceptor implements NestInterceptor {
