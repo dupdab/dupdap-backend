@@ -176,9 +176,14 @@ export class IpAllowlistGuard implements CanActivate, OnModuleInit {
   constructor(private readonly config: ConfigService) {}
 
   onModuleInit(): void {
-    const isDev = this.config.get<string>('NODE_ENV') === 'development';
+    const env = this.config.get<string>('NODE_ENV') ?? '';
     const bypassInDev = this.config.get<string>('ADMIN_IP_BYPASS_IN_DEV') === 'true';
-    if (isDev && bypassInDev) {
+    if (bypassInDev && env === 'production') {
+      throw new Error(
+        '[AdminIPBypass] ADMIN_IP_BYPASS_IN_DEV=true is not allowed when NODE_ENV=production',
+      );
+    }
+    if (env === 'development' && bypassInDev) {
       this.logger.warn(
         '[Security] ADMIN_IP_BYPASS_IN_DEV is enabled: admin IP allowlist is bypassed because NODE_ENV is development',
       );
@@ -186,19 +191,22 @@ export class IpAllowlistGuard implements CanActivate, OnModuleInit {
   }
 
   canActivate(context: ExecutionContext): boolean {
-    const isDev = this.config.get<string>('NODE_ENV') === 'development';
+    const env = this.config.get<string>('NODE_ENV') ?? '';
     const bypassInDev = this.config.get<string>('ADMIN_IP_BYPASS_IN_DEV') === 'true';
 
-    if (isDev && bypassInDev) return true;
+    const req = context.switchToHttp().getRequest<Request>();
+    const clientIp = getClientIp(req);
+
+    if (env === 'development' && bypassInDev) {
+      this.logger.warn(`[AdminIPBypass] Bypassed IP check for ${clientIp} in ${env}`);
+      return true;
+    }
 
     const raw = this.config.get<string>('ADMIN_ALLOWED_IPS', '');
     const allowedEntries = raw
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-
-    const req = context.switchToHttp().getRequest<Request>();
-    const clientIp = getClientIp(req);
 
     if (allowedEntries.length === 0 || !allowedEntries.some((entry) => ipInCidr(clientIp, entry))) {
       this.logger.warn(
