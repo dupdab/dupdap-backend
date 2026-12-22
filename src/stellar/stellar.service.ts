@@ -400,6 +400,19 @@ export class StellarService implements OnModuleInit {
         throw error;
       }
 
+      if (this.isXdrDecodeError(error)) {
+        this.logger.error(
+          `XDR decode failed for Soroban contract response (${fn}): ${this.describeRawXdr(error)}`,
+        );
+        throw new SorobanRpcException(
+          `Soroban contract response for ${fn} could not be decoded`,
+          'XDR_DECODE_FAILED',
+          HttpStatus.BAD_GATEWAY,
+          fn,
+          args,
+        );
+      }
+
       throw new SorobanRpcException(
         `Soroban contract invocation failed for ${fn}`,
         this.extractSorobanErrorCode(error),
@@ -408,6 +421,36 @@ export class StellarService implements OnModuleInit {
         args,
       );
     }
+  }
+
+  /** Detect XDR decoding failures raised by the Stellar SDK on malformed Soroban responses. */
+  private isXdrDecodeError(error: unknown): boolean {
+    if (!error) return false;
+    const name = (error as { name?: string }).name ?? '';
+    const message = (error as { message?: string }).message ?? '';
+    return (
+      /xdr/i.test(name) ||
+      /xdr/i.test(message) ||
+      /invalid.*(xdr|scval|base64)/i.test(message) ||
+      /unable to decode/i.test(message)
+    );
+  }
+
+  /** Best-effort extraction of the raw XDR payload for debugging logs. */
+  private describeRawXdr(error: unknown): string {
+    const candidate =
+      (error as { rawXdr?: unknown; xdr?: unknown; value?: unknown })?.rawXdr ??
+      (error as { xdr?: unknown })?.xdr ??
+      (error as { value?: unknown })?.value;
+    if (typeof candidate === 'string') return candidate;
+    if (candidate !== undefined) {
+      try {
+        return JSON.stringify(candidate);
+      } catch {
+        return String(candidate);
+      }
+    }
+    return (error as { message?: string })?.message ?? String(error);
   }
 
   /**
