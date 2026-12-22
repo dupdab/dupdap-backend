@@ -126,7 +126,8 @@ export class SorobanRpcResilience<C> {
           throw error;
         }
 
-        const delayMs = RPC_BASE_DELAY_MS * 2 ** (attempt - 1);
+        const baseDelayMs = RPC_BASE_DELAY_MS * 2 ** (attempt - 1);
+        const delayMs = Math.round(baseDelayMs * (0.8 + Math.random() * 0.4));
         this.logger.warn(
           `Soroban RPC ${action} failed on ${endpoint} attempt ${attempt}; retrying in ${delayMs}ms`,
         );
