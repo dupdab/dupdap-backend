@@ -1,3 +1,5 @@
+jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }), { virtual: true });
+
 import { AdminAlertService } from './admin-alert.service';
 import { AdminAlertStatus, AdminAlertType } from './admin-alert.entity';
 
@@ -48,5 +50,44 @@ describe('AdminAlertService', () => {
     });
 
     expect(result?.occurrenceCount).toBe(2);
+  });
+
+  it('fires the same alert type for two different merchants independently (#1254)', async () => {
+    findOne.mockResolvedValue(null);
+
+    const service = new AdminAlertService(
+      repo as never,
+      {
+        get: jest.fn((key: string) => {
+          if (key === 'ADMIN_ALERT_COOLDOWN_MINUTES') return '30';
+          if (key === 'ADMIN_ALERT_STELLAR_FAILURE_THRESHOLD') return '1';
+          return undefined;
+        }),
+      } as never,
+    );
+
+    const first = await service.raise({
+      type: AdminAlertType.STELLAR_MONITOR,
+      dedupeKey: 'stellar-monitor',
+      merchantId: 'merchant-a',
+      message: 'Stellar monitor failed for merchant A',
+      thresholdValue: 1,
+    });
+    const second = await service.raise({
+      type: AdminAlertType.STELLAR_MONITOR,
+      dedupeKey: 'stellar-monitor',
+      merchantId: 'merchant-b',
+      message: 'Stellar monitor failed for merchant B',
+      thresholdValue: 1,
+    });
+
+    // Both alerts must be created (not suppressed by the other merchant's
+    // cooldown window) and carry merchant-scoped dedup keys.
+    expect(first?.occurrenceCount).toBe(1);
+    expect(second?.occurrenceCount).toBe(1);
+    expect(first?.dedupeKey).toBe(`${AdminAlertType.STELLAR_MONITOR}:merchant-a:stellar-monitor`);
+    expect(second?.dedupeKey).toBe(`${AdminAlertType.STELLAR_MONITOR}:merchant-b:stellar-monitor`);
+    expect(first?.dedupeKey).not.toBe(second?.dedupeKey);
+    expect(save).toHaveBeenCalledTimes(2);
   });
 });

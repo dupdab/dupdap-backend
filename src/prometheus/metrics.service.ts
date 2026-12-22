@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { Counter, Gauge, Histogram } from 'prom-client';
-import { dbSlowQueryTotal } from '../database/slow-query.logger';
+import { dbQueryDurationSeconds, dbSlowQueryTotal } from '../database/slow-query.logger';
 
 @Injectable()
 export class MetricsService {
@@ -16,6 +16,7 @@ export class MetricsService {
   readonly cacheRequestsTotal: Counter<string>;
   readonly openAdminAlerts: Gauge<string>;
   readonly dbSlowQueryTotal: Counter<string>;
+  readonly dbQueryDurationSeconds: Histogram<string>;
   readonly openAmlFlags: Gauge<string>;
   readonly amlResolutionTimeSeconds: Gauge<string>;
 
@@ -78,6 +79,7 @@ export class MetricsService {
 
     // Shared with SlowQueryLogger (single registration, exposed via /metrics).
     this.dbSlowQueryTotal = dbSlowQueryTotal;
+    this.dbQueryDurationSeconds = dbQueryDurationSeconds;
 
     this.openAdminAlerts = new Gauge({
       name: 'admin_alerts_open',
