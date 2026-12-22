@@ -49,4 +49,63 @@ describe('AdminAlertService', () => {
 
     expect(result?.occurrenceCount).toBe(2);
   });
+
+  it('supports an alert-specific cooldown without changing the global cooldown', async () => {
+    const lastNotifiedAt = new Date(Date.now() - 45 * 60_000);
+    findOne.mockResolvedValue({
+      id: 'alert-2',
+      type: AdminAlertType.DB_POOL_EXHAUSTED,
+      dedupeKey: 'db-pool-high-utilization',
+      status: AdminAlertStatus.ACKNOWLEDGED,
+      message: 'old',
+      occurrenceCount: 1,
+      thresholdValue: 1,
+      metadata: null,
+      lastNotifiedAt,
+      acknowledgedAt: lastNotifiedAt,
+      acknowledgedBy: 'admin-1',
+    });
+
+    const service = new AdminAlertService(
+      repo as never,
+      {
+        get: jest.fn((key: string) => (key === 'ADMIN_ALERT_COOLDOWN_MINUTES' ? '30' : undefined)),
+      } as never,
+    );
+    const notify = jest.spyOn(service as any, 'notify').mockResolvedValue(undefined);
+
+    const result = await service.raise({
+      type: AdminAlertType.DB_POOL_EXHAUSTED,
+      dedupeKey: 'db-pool-high-utilization',
+      message: 'Pool utilization is high',
+      thresholdValue: 1,
+      cooldownMs: 60 * 60_000,
+    });
+
+    expect(result?.status).toBe(AdminAlertStatus.ACKNOWLEDGED);
+    expect(notify).not.toHaveBeenCalled();
+
+    findOne.mockResolvedValue({
+      id: 'alert-3',
+      type: AdminAlertType.DB_POOL_EXHAUSTED,
+      dedupeKey: 'db-pool-exhausted',
+      status: AdminAlertStatus.ACKNOWLEDGED,
+      message: 'old',
+      occurrenceCount: 1,
+      thresholdValue: 1,
+      metadata: null,
+      lastNotifiedAt,
+      acknowledgedAt: lastNotifiedAt,
+      acknowledgedBy: 'admin-1',
+    });
+
+    await service.raise({
+      type: AdminAlertType.DB_POOL_EXHAUSTED,
+      dedupeKey: 'db-pool-exhausted',
+      message: 'Pool exhausted',
+      thresholdValue: 1,
+    });
+
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
 });

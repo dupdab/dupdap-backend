@@ -59,6 +59,70 @@ REFRESH MATERIALIZED VIEW CONCURRENTLY monthly_payment_volume;
 - Do not add an index whose leading columns are already covered by an existing one, such as a second `(merchantId)` index.
 - Every index adds write cost to `payments`, which is updated on every status transition. Add an index only when a query in the code above needs it.
 
+## Autovacuum for high-write tables
+
+PostgreSQL autovacuum prevents dead tuples from accumulating and refreshes planner
+statistics. For high-write tables, tune vacuum per table rather than lowering
+the cluster-wide threshold. The `payments` table uses
+`autovacuum_vacuum_scale_factor = 0.01`; vacuum can then start after dead tuples
+reach approximately 1% of the table's estimated live rows (plus
+`autovacuum_vacuum_threshold`).
+
+### Monitor vacuum activity
+
+Check dead-tuple estimates, vacuum recency, and activity for the payments table:
+
+```sql
+SELECT
+    relname,
+    n_live_tup,
+    n_dead_tup,
+    round(100.0 * n_dead_tup / NULLIF(n_live_tup + n_dead_tup, 0), 2)
+        AS estimated_dead_tuple_percent,
+    last_autovacuum,
+    autovacuum_count
+FROM pg_stat_user_tables
+WHERE relname = 'payments';
+
+SELECT
+    pid,
+    relid::regclass AS table_name,
+    phase,
+    heap_blks_scanned,
+    heap_blks_total,
+    heap_blks_vacuumed
+FROM pg_stat_progress_vacuum
+WHERE relid = 'payments'::regclass;
+```
+
+Investigate a rising `n_dead_tup`, a high estimated dead-tuple percentage, or an
+old `last_autovacuum` during sustained write traffic. Confirm autovacuum is
+enabled and inspect relevant server settings with:
+
+```sql
+SHOW autovacuum;
+SHOW autovacuum_vacuum_threshold;
+SHOW autovacuum_vacuum_scale_factor;
+```
+
+### Manual vacuum runbook
+
+Use a manual vacuum when dead tuples remain high and automatic vacuuming has
+not caught up:
+
+1. Check `pg_stat_user_tables` and `pg_stat_progress_vacuum` above; confirm no
+   vacuum is already running on `payments`.
+2. Run `VACUUM (ANALYZE) payments;` using `psql` in autocommit mode.
+   **`VACUUM` cannot run inside a transaction block.** Do not wrap this command
+   in `BEGIN`/`COMMIT` or execute it from a migration transaction.
+3. Recheck `n_dead_tup`, `last_vacuum`, and `last_autoanalyze` in
+   `pg_stat_user_tables`, and watch application latency while it runs.
+
+`VACUUM (ANALYZE)` does not take an exclusive table lock, but still consumes
+I/O and CPU; schedule it during a lower-traffic period when possible. Do not
+use `VACUUM FULL` as routine maintenance because it rewrites the table and
+requires an exclusive lock.
+
 ---
 
 ## Point-in-time recovery (WAL archiving)
