@@ -268,7 +268,10 @@ export class StellarService implements OnModuleInit {
       const ops = await this.callHorizon(() => tx.operations());
       for (const op of ops.records as unknown as HorizonPaymentRecord[]) {
         if (op.type === 'payment') {
-          const isUsdc = op.asset_code === 'USDC' && op.asset_issuer === this.usdcAsset.getIssuer();
+          const isUsdc =
+            op.asset_code === 'USDC' &&
+            op.asset_issuer === this.usdcAsset.getIssuer() &&
+            op.asset_issuer === this.config.get('STELLAR_USDC_ISSUER', this.usdcAsset.getIssuer());
 
           if (isUsdc) {
             const amount = parseFloat(op.amount);
