@@ -1,6 +1,11 @@
-import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as StellarSdk from '@stellar/stellar-sdk';
+import { CacheService } from '../cache/cache.service';
+
+/** Redis set holding processed Stellar tx hashes, with a 24h TTL. */
+export const PROCESSED_TX_HASHES_KEY = 'stellar:tx:processed';
+export const PROCESSED_TX_HASHES_TTL_SECONDS = 24 * 60 * 60;
 
 /**
  * Serializes transaction submissions from the shared Stellar treasury account
@@ -23,7 +28,10 @@ export class StellarTxQueueService implements OnModuleInit {
   // Per-account submission queue: maps account publicKey to the last submission promise
   private readonly submissionQueues = new Map<string, Promise<unknown>>();
 
-  constructor(private readonly config: ConfigService) {}
+  constructor(
+    private readonly config: ConfigService,
+    @Optional() private readonly cache?: CacheService,
+  ) {}
 
   onModuleInit(): void {
     const network = this.config.get('STELLAR_NETWORK', 'TESTNET');
