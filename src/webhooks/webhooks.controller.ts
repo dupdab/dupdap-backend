@@ -1,8 +1,9 @@
 import { Body, Controller, Delete, Get, Param, Patch, Post, UseGuards, HttpException, HttpStatus } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagger';
-import { IsArray, IsBoolean, IsOptional, IsString, IsUrl } from 'class-validator';
+import { IsArray, IsBoolean, IsInt, IsOptional, IsString, IsUrl, Max, Min } from 'class-validator';
 import { SuperAdminGuard } from '../auth/super-admin.guard';
 import { WebhooksService } from './webhooks.service';
+import { WEBHOOK_EVENTS_DOC } from './webhook-events';
 
 const DEFAULT_MAX_WEBHOOK_ENDPOINTS_PER_MERCHANT = 10;
 
@@ -20,12 +21,13 @@ export class CreateWebhookDto {
   url: string;
 
   @ApiProperty({
-    example: ['payment.completed', 'payment.*'],
+    example: ['payment.refunded', 'payment.*'],
     description:
       'Event subscriptions. Each entry is matched against the emitted event name. ' +
-      'An exact name (e.g. `payment.completed`) matches only that event. ' +
+      'An exact name (e.g. `payment.refunded`) matches only that event. ' +
       'A glob pattern using `*` matches any sequence of characters (e.g. `payment.*` ' +
-      'matches `payment.completed`, `payment.failed`, etc.; `*` alone matches every event).',
+      'matches `payment.refunded`, `payment.failed`, etc.; `*` alone matches every event). ' +
+      `Events: ${WEBHOOK_EVENTS_DOC}.`,
     type: [String],
   })
   @IsArray()
@@ -36,6 +38,16 @@ export class CreateWebhookDto {
   @IsOptional()
   @IsBoolean()
   active?: boolean;
+}
+
+export class SendTestWebhookDto {
+  @ApiProperty({
+    required: false,
+    description: 'Target a single webhook endpoint by id instead of all subscribed endpoints.',
+  })
+  @IsOptional()
+  @IsString()
+  webhookId?: string;
 }
 
 export class UpdateWebhookDto {
@@ -49,7 +61,7 @@ export class UpdateWebhookDto {
     example: ['payment.*'],
     description:
       'Event subscriptions. Exact names match only that event; glob patterns with `*` ' +
-      'match any sequence of characters (e.g. `payment.*`).',
+      `match any sequence of characters (e.g. \`payment.*\`). Events: ${WEBHOOK_EVENTS_DOC}.`,
     type: [String],
   })
   @IsOptional()
@@ -61,6 +73,19 @@ export class UpdateWebhookDto {
   @IsOptional()
   @IsBoolean()
   active?: boolean;
+
+  @ApiProperty({
+    required: false,
+    minimum: 3000,
+    maximum: 30000,
+    default: 10000,
+    description: 'Outbound delivery timeout in milliseconds (3000–30000, default 10000).',
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(3000)
+  @Max(30000)
+  timeoutMs?: number;
 }
 
 @ApiTags('webhooks')
@@ -73,7 +98,8 @@ export class UpdateWebhookDto {
     'Webhook event subscriptions support exact matching and glob-style patterns. ' +
     'An entry without `*` matches only the identical event name. An entry containing ' +
     '`*` is treated as a glob where `*` matches any sequence of characters ' +
-    '(e.g. `payment.*` matches `payment.completed` and `payment.failed`).',
+    '(e.g. `payment.*` matches `payment.refunded` and `payment.failed`). ' +
+    `Events: ${WEBHOOK_EVENTS_DOC}.`,
 })
 export class WebhooksController {
   constructor(private readonly webhooksService: WebhooksService) {}
@@ -107,6 +133,17 @@ export class WebhooksController {
     return this.webhooksService.create(dto);
   }
 
+  @Post('test')
+  @ApiOperation({
+    summary: 'Send a signed webhook.test event to subscribed webhooks',
+    description:
+      'Delivers a signed `webhook.test` event only to active webhooks subscribed to ' +
+      '`webhook.test` or to all events (`*`). Pass `webhookId` to target a single endpoint.',
+  })
+  async sendTest(@Body() dto: SendTestWebhookDto) {
+    return this.webhooksService.sendTestEvent(dto?.webhookId);
+  }
+
   @Patch(':id')
   @ApiOperation({ summary: 'Update a webhook subscription' })
   update(@Param('id') id: string, @Body() dto: UpdateWebhookDto) {
@@ -117,5 +154,11 @@ export class WebhooksController {
   @ApiOperation({ summary: 'Delete a webhook subscription' })
   remove(@Param('id') id: string) {
     return this.webhooksService.remove(id);
+  }
+
+  @Post(':id/reset-circuit')
+  @ApiOperation({ summary: 'Manually reset the circuit breaker for a webhook endpoint' })
+  resetCircuit(@Param('id') id: string) {
+    return this.webhooksService.resetCircuit(id);
   }
 }

@@ -16,6 +16,7 @@ import { Roles } from '../auth/decorators/roles.decorator';
 import { MerchantRole } from '../merchants/entities/merchant.entity';
 import { CacheWarmupService } from '../cache/cache-warmup.service';
 import { QUEUE_NAMES } from '../queues/queue.constants';
+import { getOtelExporterStatus } from '../telemetry/otel-exporter-probe';
 
 @ApiTags('health')
 @Controller('health')
@@ -42,6 +43,12 @@ export class HealthController {
     // Liveness must never touch external dependencies: a failing DB/Redis
     // must not cause the container to be restarted.
     return { status: 'ok' };
+  }
+
+  @Get('otel')
+  @ApiOperation({ summary: 'OpenTelemetry exporter status (informational, never fails)' })
+  otel() {
+    return { status: 'ok', otel: getOtelExporterStatus() };
   }
 
   @Get('ready')

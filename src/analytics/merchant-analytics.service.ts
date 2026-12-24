@@ -65,6 +65,8 @@ export interface FunnelStage {
 export interface PaymentFunnelResponse {
   stages: FunnelStage[];
   totalCreated: number;
+  conversionRate: number;
+  trueConversionRate: number;
   period: {
     startDate: string;
     endDate: string;
@@ -204,6 +206,7 @@ export class MerchantAnalyticsService {
                m.country
              FROM merchants m
              LEFT JOIN payments p ON m.id = p."merchantId"
+               AND p."deletedAt" IS NULL
                AND p."createdAt" >= $1
                AND p.status IN ('confirmed', 'settling', 'settled')
              WHERE m.status = 'active'
@@ -240,16 +243,19 @@ export class MerchantAnalyticsService {
   }
 
   async getPaymentFunnel(query: PaymentFunnelQueryDto): Promise<PaymentFunnelResponse> {
-    const { startDate, endDate, network } = query;
+    const { startDate, endDate, network, timezone } = query;
     const start = startDate ? new Date(startDate) : new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const end = endDate ? new Date(endDate) : new Date();
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
       throw new BadRequestException('Invalid analytics date range');
     }
+    if (timezone !== undefined && !this.isValidTimezone(timezone)) {
+      throw new BadRequestException(`Invalid timezone: ${timezone}`);
+    }
     const cacheKey = this.analyticsCacheKey({
       merchantId: 'admin',
       endpoint: 'payment-funnel',
-      dateRange: `${start.toISOString()}-${end.toISOString()}:${network ?? 'all'}`,
+      dateRange: `${start.toISOString()}-${end.toISOString()}:${network ?? 'all'}:${timezone ?? 'utc'}`,
     });
 
     const { value } = await this.cache.getOrSet(
@@ -269,6 +275,14 @@ export class MerchantAnalyticsService {
           rawQb.andWhere('p.network = :network', { network });
         }
 
+        if (timezone) {
+          rawQb
+            .addSelect(`DATE(p."createdAt" AT TIME ZONE :timezone)`, 'day')
+            .addGroupBy(`DATE(p."createdAt" AT TIME ZONE :timezone)`)
+            .orderBy(`DATE(p."createdAt" AT TIME ZONE :timezone)`, 'ASC')
+            .setParameter('timezone', timezone);
+        }
+
         const data = await rawQb.getRawOne();
 
         const created = parseInt(data.created);
@@ -277,6 +291,10 @@ export class MerchantAnalyticsService {
         const settled = parseInt(data.settled);
         const failed = parseInt(data.failed);
         const expired = parseInt(data.expired);
+
+        const daily = timezone
+          ? await this.getPaymentFunnelDailyBuckets(rawQb, timezone)
+          : undefined;
 
         // Calculate stages with percentages and drop-offs
         const stages: FunnelStage[] = [
@@ -318,9 +336,23 @@ export class MerchantAnalyticsService {
           },
         ];
 
+        // Conversion rate over all created payments (legacy metric).
+        const conversionRate =
+          created > 0 ? Number(((settled / created) * 100).toFixed(2)) : 0;
+
+        // True conversion rate: denominator only counts payments that reached
+        // CONFIRMED or later (excludes cancelled/expired/failed/pending).
+        const reachedConfirmed = confirmed;
+        const trueConversionRate =
+          reachedConfirmed > 0
+            ? Number(((settled / reachedConfirmed) * 100).toFixed(2))
+            : 0;
+
         return {
           stages,
           totalCreated: created,
+          conversionRate,
+          trueConversionRate,
           period: {
             startDate: start.toISOString(),
             endDate: end.toISOString(),

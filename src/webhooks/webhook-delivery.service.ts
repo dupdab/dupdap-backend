@@ -11,6 +11,8 @@ import {
 import { QueueConfigService } from "../config/queue-config.service";
 import { Webhook } from "./entities/webhook.entity";
 
+import { withTraceContext } from "../telemetry/queue-trace-context";
+
 interface WebhookDeliveryPayload {
   webhookId: string;
   merchantId: string;
@@ -135,7 +137,7 @@ export class WebhookDeliveryService {
       replay: opts?.replay === true,
     };
 
-    await this.webhookQueue.add(WEBHOOK_DELIVERY_JOB, jobPayload, {
+    await this.webhookQueue.add(WEBHOOK_DELIVERY_JOB, withTraceContext(jobPayload), {
       jobId: this.buildJobId(webhook.id, event, body, 1),
       removeOnComplete: true,
       removeOnFail: false,

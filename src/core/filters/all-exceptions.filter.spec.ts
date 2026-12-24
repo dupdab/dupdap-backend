@@ -59,7 +59,7 @@ describe('AllExceptionsFilter (SorobanRpcException)', () => {
   });
 });
 
-import { BadRequestException, HttpException, InternalServerErrorException } from '@nestjs/common';
+import { BadRequestException, ConflictException, HttpException, InternalServerErrorException } from '@nestjs/common';
 
 describe('AllExceptionsFilter public error contract', () => {
   function render(exception: unknown) {
@@ -116,6 +116,30 @@ describe('AllExceptionsFilter public error contract', () => {
         message: 'Create a new payment.',
       }),
     );
+  });
+
+  it('passes through structured domain error codes and their context fields', () => {
+    const { body, status } = render(
+      new ConflictException({
+        code: 'SETTLEMENT_IN_PROGRESS',
+        message: 'Payment cannot be cancelled while its settlement is in progress',
+        settlementId: 'settlement-1',
+      }),
+    );
+    expect(status).toHaveBeenCalledWith(409);
+    expect(body).toEqual(
+      expect.objectContaining({
+        errorCode: 'CONFLICT',
+        code: 'SETTLEMENT_IN_PROGRESS',
+        settlementId: 'settlement-1',
+      }),
+    );
+  });
+
+  it('does not add extra fields to responses without a domain code', () => {
+    const { body } = render(new BadRequestException({ message: 'bad', settlementId: 'x' }));
+    expect(body).not.toHaveProperty('settlementId');
+    expect(body).not.toHaveProperty('code');
   });
 
   it.each([401, 403, 404, 409, 410, 413, 429, 502, 503, 504])(

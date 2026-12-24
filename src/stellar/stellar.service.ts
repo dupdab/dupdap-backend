@@ -1,4 +1,11 @@
-import { BadRequestException, HttpStatus, Injectable, Logger, OnModuleInit } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  OnModuleInit,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as StellarSdk from '@stellar/stellar-sdk';
 import { randomBytes } from 'crypto';
@@ -9,9 +16,9 @@ import { StellarTxQueueService } from './stellar-tx-queue.service';
 import { Gauge } from 'prom-client';
 import { CircuitBreaker, CircuitState } from '../common/circuit-breaker';
 import {
-  RPC_CIRCUIT_FAILURE_THRESHOLD,
-  RPC_CIRCUIT_RESET_MS,
   SorobanRpcResilience,
+  getRpcCircuitFailureThreshold,
+  getRpcCircuitResetMs,
   isTransientRpcError,
 } from './soroban-rpc-resilience';
 
@@ -46,6 +53,12 @@ export interface XlmUsdRate {
   isFallback: boolean;
 }
 
+/** Age in seconds of the cached XLM/USD rate (0 when freshly fetched). */
+export const xlmRateAgeSeconds = new Gauge({
+  name: 'xlm_rate_age_seconds',
+  help: 'Age in seconds of the cached XLM/USD exchange rate',
+});
+
 export { SorobanRpcException } from './soroban-rpc.exception';
 import { SorobanRpcException } from './soroban-rpc.exception';
 
@@ -55,6 +68,8 @@ export class StellarService implements OnModuleInit {
   private readonly exchangeRateCacheKey = 'exchange-rate:xlm-usd';
   private readonly exchangeRateTtlSeconds = 30;
   private readonly lastKnownGoodRateKey = 'exchange-rate:xlm-usd:last-known-good';
+  private readonly lastKnownGoodRateTimestampKey = 'exchange-rate:xlm-usd:last-known-good:fetched-at';
+  private readonly maxRateAgeMs = 10 * 60 * 1000;
   private server: StellarSdk.Horizon.Server;
   private sorobanRpcServer: StellarSdk.rpc.Server;
   private keypair: StellarSdk.Keypair;
@@ -93,10 +108,11 @@ export class StellarService implements OnModuleInit {
       throw new Error(`STELLAR_MIN_FEE must be an integer >= ${StellarSdk.BASE_FEE} stroops`);
     }
 
+    const circuitFailureThreshold = getRpcCircuitFailureThreshold();
     this.horizonBreaker = new CircuitBreaker({
       name: 'stellar-horizon',
-      failureThreshold: RPC_CIRCUIT_FAILURE_THRESHOLD,
-      resetTimeoutMs: RPC_CIRCUIT_RESET_MS,
+      failureThreshold: circuitFailureThreshold,
+      resetTimeoutMs: getRpcCircuitResetMs(),
       isFailure: isTransientRpcError,
       onStateChange: (state) => {
         stellarHorizonCircuitState.set(CIRCUIT_STATE_VALUE[state]);
@@ -179,6 +195,10 @@ export class StellarService implements OnModuleInit {
             await this.cacheService.set(this.lastKnownGoodRateKey, rate, {
               ttlSeconds: 24 * 60 * 60,
             });
+            await this.cacheService.set(this.lastKnownGoodRateTimestampKey, Date.now(), {
+              ttlSeconds: 24 * 60 * 60,
+            });
+            xlmRateAgeSeconds.set(0);
             return { rate, isFallback: false };
           }
 
@@ -199,8 +219,14 @@ export class StellarService implements OnModuleInit {
     this.logger.warn(`Failed to fetch XLM/USD rate (${reason}), using fallback`);
 
     const lastKnownGood = await this.cacheService.get<number>(this.lastKnownGoodRateKey);
+    const fetchedAt = await this.cacheService.get<number>(this.lastKnownGoodRateTimestampKey);
+    const ageMs = typeof fetchedAt === 'number' ? Date.now() - fetchedAt : Number.POSITIVE_INFINITY;
 
-    if (typeof lastKnownGood === 'number' && lastKnownGood > 0) {
+    if (typeof fetchedAt === 'number') {
+      xlmRateAgeSeconds.set(Math.max(0, ageMs / 1000));
+    }
+
+    if (typeof lastKnownGood === 'number' && lastKnownGood > 0 && ageMs <= this.maxRateAgeMs) {
       await this.adminAlertService.raise({
         type: AdminAlertType.STELLAR_MONITOR,
         dedupeKey: 'stellar.rate-fallback',
@@ -209,6 +235,20 @@ export class StellarService implements OnModuleInit {
         thresholdValue: 1,
       });
       return { rate: lastKnownGood, isFallback: true };
+    }
+
+    if (typeof lastKnownGood === 'number' && lastKnownGood > 0) {
+      await this.adminAlertService.raise({
+        type: AdminAlertType.STELLAR_MONITOR,
+        dedupeKey: 'stellar.rate-stale',
+        message: `Horizon XLM/USD rate unavailable (${reason}) and the cached rate is older than 10 minutes.`,
+        metadata: { reason, lastKnownGood, ageSeconds: ageMs / 1000 },
+        thresholdValue: 1,
+      });
+
+      throw new ServiceUnavailableException(
+        `XLM/USD rate unavailable (${reason}) and cached rate is stale`,
+      );
     }
 
     await this.adminAlertService.raise({
@@ -268,7 +308,10 @@ export class StellarService implements OnModuleInit {
       const ops = await this.callHorizon(() => tx.operations());
       for (const op of ops.records as unknown as HorizonPaymentRecord[]) {
         if (op.type === 'payment') {
-          const isUsdc = op.asset_code === 'USDC' && op.asset_issuer === this.usdcAsset.getIssuer();
+          const isUsdc =
+            op.asset_code === 'USDC' &&
+            op.asset_issuer === this.usdcAsset.getIssuer() &&
+            op.asset_issuer === this.config.get('STELLAR_USDC_ISSUER', this.usdcAsset.getIssuer());
 
           if (isUsdc) {
             const amount = parseFloat(op.amount);
@@ -397,6 +440,19 @@ export class StellarService implements OnModuleInit {
         throw error;
       }
 
+      if (this.isXdrDecodeError(error)) {
+        this.logger.error(
+          `XDR decode failed for Soroban contract response (${fn}): ${this.describeRawXdr(error)}`,
+        );
+        throw new SorobanRpcException(
+          `Soroban contract response for ${fn} could not be decoded`,
+          'XDR_DECODE_FAILED',
+          HttpStatus.BAD_GATEWAY,
+          fn,
+          args,
+        );
+      }
+
       throw new SorobanRpcException(
         `Soroban contract invocation failed for ${fn}`,
         this.extractSorobanErrorCode(error),
@@ -405,6 +461,36 @@ export class StellarService implements OnModuleInit {
         args,
       );
     }
+  }
+
+  /** Detect XDR decoding failures raised by the Stellar SDK on malformed Soroban responses. */
+  private isXdrDecodeError(error: unknown): boolean {
+    if (!error) return false;
+    const name = (error as { name?: string }).name ?? '';
+    const message = (error as { message?: string }).message ?? '';
+    return (
+      /xdr/i.test(name) ||
+      /xdr/i.test(message) ||
+      /invalid.*(xdr|scval|base64)/i.test(message) ||
+      /unable to decode/i.test(message)
+    );
+  }
+
+  /** Best-effort extraction of the raw XDR payload for debugging logs. */
+  private describeRawXdr(error: unknown): string {
+    const candidate =
+      (error as { rawXdr?: unknown; xdr?: unknown; value?: unknown })?.rawXdr ??
+      (error as { xdr?: unknown })?.xdr ??
+      (error as { value?: unknown })?.value;
+    if (typeof candidate === 'string') return candidate;
+    if (candidate !== undefined) {
+      try {
+        return JSON.stringify(candidate);
+      } catch {
+        return String(candidate);
+      }
+    }
+    return (error as { message?: string })?.message ?? String(error);
   }
 
   /**

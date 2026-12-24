@@ -5,6 +5,7 @@ import { Cron } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import type { Queue } from 'bull';
+import { Counter, Gauge, Histogram } from 'prom-client';
 import { Repository } from 'typeorm';
 import { DEFAULT_QUEUE_JOB, QUEUE_NAMES } from '../queues/queue.constants';
 import { CronJobService } from '../cron/cron-job.service';
@@ -26,6 +27,26 @@ interface SorobanRpcEventsResponse {
   error?: unknown;
   result?: { events?: SorobanRpcEvent[]; latestLedger?: number | string };
 }
+
+/** Soroban contract events dispatched, labeled by contract and event type. */
+export const sorobanEventsProcessedTotal = new Counter({
+  name: 'soroban_events_processed_total',
+  help: 'Total number of Soroban contract events processed by the indexer',
+  labelNames: ['contract', 'event_type'],
+});
+
+/** Duration of a single Soroban ledger indexing pass. */
+export const sorobanIndexerLedgerProcessingDurationSeconds = new Histogram({
+  name: 'soroban_indexer_ledger_processing_duration_seconds',
+  help: 'Duration of Soroban ledger processing in seconds',
+  buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10],
+});
+
+/** Highest ledger successfully processed by the indexer. */
+export const sorobanIndexerLastLedgerProcessed = new Gauge({
+  name: 'soroban_indexer_last_ledger_processed',
+  help: 'Last Soroban ledger processed by the indexer',
+});
 
 const CURSOR_NAME = 'soroban-event-indexer';
 const PAGE_LIMIT = 200;
@@ -87,7 +108,9 @@ export class SorobanEventIndexer {
           let cursorLedger = lastLedger;
           let pageCursor: string | undefined;
           let eventCount = 0;
+          const endTimer = sorobanIndexerLedgerProcessingDurationSeconds.startTimer();
 
+          try {
           while (true) {
             const { events, latestLedger } = await this.getEvents(startLedger, pageCursor);
 
@@ -102,6 +125,10 @@ export class SorobanEventIndexer {
                 if (!dto) continue;
                 await this.dispatch(dto);
                 eventCount++;
+                sorobanEventsProcessedTotal.inc({
+                  contract: dto.contractId ?? this.contractId,
+                  event_type: dto.topic,
+                });
                 cursorLedger = Math.max(cursorLedger, event.ledger ?? cursorLedger);
               } catch (error) {
                 await this.enqueueDeadLetter(event, error as Error);
@@ -117,7 +144,14 @@ export class SorobanEventIndexer {
             await this.writeCursor(cursorLedger);
           }
 
+          if (cursorLedger > 0) {
+            sorobanIndexerLastLedgerProcessed.set(cursorLedger);
+          }
+
           return eventCount;
+          } finally {
+            endTimer();
+          }
       });
       this.skippedPolls = 0;
     } finally {

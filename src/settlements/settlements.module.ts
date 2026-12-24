@@ -15,10 +15,17 @@ import { AnalyticsModule } from '../analytics/analytics.module';
 import { CronModule } from '../cron/cron.module';
 import { RetryModule } from '../retry/retry.module';
 import { SettlementPdfService } from './settlement-pdf.service';
+import { SettlementExport } from './entities/settlement-export.entity';
+import { SettlementCsvExportService } from './settlement-csv-export.service';
+import { MerchantSettlementExportController } from './merchant-settlement-export.controller';
+
+import { RuntimeConfigModule } from '../runtime-config/runtime-config.module';
+
+import { CacheModule } from '../cache/cache.module';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Settlement, Payment, AuditLog]),
+    TypeOrmModule.forFeature([Settlement, Payment, AuditLog, SettlementExport]),
     AdminAlertModule,
     WebhooksModule,
     EmailModule,
@@ -28,9 +35,11 @@ import { SettlementPdfService } from './settlement-pdf.service';
     AnalyticsModule,
     CronModule,
     RetryModule,
+    RuntimeConfigModule,
+    CacheModule,
   ],
-  controllers: [AdminSettlementsController],
-  providers: [SettlementsService, SettlementPdfService],
+  controllers: [AdminSettlementsController, MerchantSettlementExportController],
+  providers: [SettlementsService, SettlementPdfService, SettlementCsvExportService],
   exports: [SettlementsService, SettlementPdfService],
 })
 export class SettlementsModule {}

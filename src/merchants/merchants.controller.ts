@@ -40,8 +40,9 @@ export class MerchantsController {
   @ApiUnauthorizedResponse({ description: 'Missing or invalid JWT / API key' })
   @ApiForbiddenResponse({ description: 'API key missing profile:read scope' })
   @ApiResponse({ status: 500, description: 'Internal server error' })
-  getProfile(@Request() req: { user: { merchantId: string } }) {
-    return this.merchantsService.getProfile(req.user.merchantId);
+  async getProfile(@Request() req: { user: { merchantId: string } }) {
+    const merchant = await this.merchantsService.getProfile(req.user.merchantId);
+    return instanceToPlain(merchant);
   }
 
   @Patch('me')

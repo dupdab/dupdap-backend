@@ -42,6 +42,12 @@ export class AmlFlag {
   @Column({ type: 'jsonb', nullable: true })
   metadata: Record<string, any>;
 
+  @Column({ type: 'varchar', nullable: true })
+  assignedTo: string | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  escalatedAt: Date | null;
+
   @Column({ nullable: true })
   reviewedBy: string;
 

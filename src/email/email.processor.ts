@@ -6,6 +6,7 @@ import { Job } from 'bull';
 import { EmailLog, EmailStatus } from './entities/email-log.entity';
 import { NodemailerService } from './nodemailer.service';
 import { EMAIL_QUEUE, EmailJobPayload } from './email.service';
+import { runWithJobTraceContext } from '../telemetry/queue-trace-context';
 
 /**
  * Canonical email processor.
@@ -30,6 +31,10 @@ export class EmailProcessor {
 
   @Process()
   async handleSend(job: Job<EmailJobPayload>): Promise<void> {
+    return runWithJobTraceContext(job, 'email.send', () => this.sendJob(job));
+  }
+
+  private async sendJob(job: Job<EmailJobPayload>): Promise<void> {
     const { logId, to, templateAlias, mergeData } = job.data;
 
     await this.logRepo.update(logId, { attemptCount: job.attemptsMade + 1 });

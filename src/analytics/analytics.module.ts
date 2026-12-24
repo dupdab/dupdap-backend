@@ -16,14 +16,23 @@ import { AnalyticsExport } from './entities/analytics-export.entity';
 import { AnalyticsExportProcessor } from './analytics-export.processor';
 import { EmailModule } from '../email/email.module';
 import { DailyPaymentVolume } from './entities/daily-payment-volume.view';
+import { WebhookEventVolumeDaily } from './entities/webhook-event-volume.entity';
 import { AnalyticsRefreshService } from './analytics-refresh.service';
 import { CronModule } from '../cron/cron.module';
 import { AdminAlertModule } from '../alerts/admin-alert.module';
 import { AnalyticsRefreshAdminController } from './analytics-refresh-admin.controller';
+import { WebhookEventVolumeService } from './webhook-event-volume.service';
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([Payment, Settlement, Merchant, AnalyticsExport, DailyPaymentVolume]),
+    TypeOrmModule.forFeature([
+      Payment,
+      Settlement,
+      Merchant,
+      AnalyticsExport,
+      DailyPaymentVolume,
+      WebhookEventVolumeDaily,
+    ]),
     BullModule.registerQueue({ name: ANALYTICS_EXPORT_QUEUE }),
     EmailModule,
     CacheModule,
@@ -31,7 +40,13 @@ import { AnalyticsRefreshAdminController } from './analytics-refresh-admin.contr
     AdminAlertModule,
   ],
   controllers: [AnalyticsController, AnalyticsExportController, AnalyticsExportDownloadController, AnalyticsRefreshAdminController],
-  providers: [AnalyticsService, AnalyticsExportService, AnalyticsExportProcessor, AnalyticsRefreshService],
-  exports: [AnalyticsService, AnalyticsExportService],
+  providers: [
+    AnalyticsService,
+    AnalyticsExportService,
+    AnalyticsExportProcessor,
+    AnalyticsRefreshService,
+    WebhookEventVolumeService,
+  ],
+  exports: [AnalyticsService, AnalyticsExportService, WebhookEventVolumeService],
 })
 export class AnalyticsModule {}

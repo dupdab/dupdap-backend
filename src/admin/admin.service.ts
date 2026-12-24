@@ -1,9 +1,15 @@
 import { Injectable, Logger, OnModuleInit } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
-import { Payment } from '../payments/payment.entity';
+import { Payment } from '../payments/entities/payment.entity';
 import { BackupService } from '../backup/backup.service';
-import { AdminAlertService } from './admin-alert.service';
+import { AdminAlertService } from '../alerts/admin-alert.service';
+import { Merchant } from '../merchants/entities/merchant.entity';
+import {
+  ADMIN_MERCHANT_SELECT,
+  AdminMerchantResponseDto,
+  toAdminMerchantResponseDto,
+} from './dto/admin-merchant-response.dto';
 
 interface RuntimeConfigSchemaEntry {
   type: 'string' | 'number' | 'boolean';
@@ -30,6 +36,8 @@ export class AdminService implements OnModuleInit {
     private readonly paymentRepository: Repository<Payment>,
     private readonly backupService: BackupService,
     private readonly adminAlertService: AdminAlertService,
+    @InjectRepository(Merchant)
+    private readonly merchantRepository: Repository<Merchant>,
   ) {}
 
   /**
@@ -169,5 +177,45 @@ export class AdminService implements OnModuleInit {
 
   private async countPayments(): Promise<number> {
     return this.paymentRepository.count();
+  }
+
+  /**
+   * Paginated admin merchant list (#1253). Only the columns allow-listed in
+   * AdminMerchantResponseDto are selected and returned; internal fields such
+   * as suspendedReason, bank details and API key material never leave this
+   * method.
+   */
+  async findAllMerchants(
+    page = 1,
+    limit = 20,
+  ): Promise<{
+    items: AdminMerchantResponseDto[];
+    total: number;
+    page: number;
+    limit: number;
+  }> {
+    const safePage = Math.max(1, page);
+    const safeLimit = Math.min(Math.max(1, limit), 100);
+    const [merchants, total] = await this.merchantRepository.findAndCount({
+      select: ADMIN_MERCHANT_SELECT,
+      order: { createdAt: 'DESC' },
+      skip: (safePage - 1) * safeLimit,
+      take: safeLimit,
+    });
+    return {
+      items: merchants.map((merchant) => toAdminMerchantResponseDto(merchant)),
+      total,
+      page: safePage,
+      limit: safeLimit,
+    };
+  }
+
+  /** Single merchant detail mapped onto the same admin allow-list (#1253). */
+  async findOneMerchant(id: string): Promise<AdminMerchantResponseDto | null> {
+    const merchant = await this.merchantRepository.findOne({
+      where: { id },
+      select: ADMIN_MERCHANT_SELECT,
+    });
+    return merchant ? toAdminMerchantResponseDto(merchant) : null;
   }
 }

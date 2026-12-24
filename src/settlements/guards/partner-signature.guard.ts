@@ -53,10 +53,10 @@ export class PartnerSignatureGuard implements CanActivate {
     }
 
     if (!valid) {
+      // The received signature is never logged (#1212).
       this.logger.warn('[SECURITY] Partner callback signature mismatch — possible forgery', {
         ip: req.ip,
         path: req.path,
-        receivedSignature: signature,
       });
       throw new ForbiddenException('Invalid signature');
     }

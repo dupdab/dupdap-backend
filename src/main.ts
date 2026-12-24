@@ -1,5 +1,5 @@
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
+import { UnprocessableEntityException, ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module';
 import { CookieConfigMiddleware } from './common/middleware/cookie-config.middleware';
 
@@ -35,6 +35,16 @@ async function bootstrap() {
     new ValidationPipe({
       whitelist: true,
       transform: true,
+      exceptionFactory: (errors) => {
+        const messages = errors.flatMap((error) =>
+          Object.values(error.constraints ?? {}),
+        );
+        const isInvalidCountry = messages.includes('INVALID_COUNTRY_CODE');
+        return new UnprocessableEntityException({
+          errorCode: isInvalidCountry ? 'INVALID_COUNTRY_CODE' : 'INVALID_REQUEST',
+          message: messages.length ? messages : 'Validation failed',
+        });
+      },
     }),
   );
 

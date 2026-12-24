@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
-import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from 'prom-client';
+import { Counter, Gauge, Histogram, Registry } from 'prom-client';
+import { registerNodeDefaultMetrics } from './default-metrics.config';
 
 @Injectable()
 export class MetricsService {
@@ -12,7 +13,7 @@ export class MetricsService {
   private readonly dbPoolUtilization: Gauge<string>;
 
   constructor(@InjectDataSource() private readonly dataSource: DataSource) {
-    collectDefaultMetrics({ register: this.registry });
+    registerNodeDefaultMetrics(this.registry);
 
     this.httpRequestsTotal = new Counter({
       name: 'http_requests_total',

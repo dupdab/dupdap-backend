@@ -3,11 +3,15 @@ import { Throttle } from '@nestjs/throttler';
 import type { Request, Response } from 'express';
 import { JwtAuthGuard } from '../auth/guards/jwt.guard';
 import { SettlementsService } from './settlements.service';
+import { SettlementCsvExportService } from './settlement-csv-export.service';
 
 @Controller('merchant/settlements')
 @UseGuards(JwtAuthGuard)
 export class MerchantSettlementExportController {
-  constructor(private readonly settlements: SettlementsService) {}
+  constructor(
+    private readonly settlements: SettlementsService,
+    private readonly csvExports: SettlementCsvExportService,
+  ) {}
 
   @Get('export')
   @Throttle({ default: { limit: 5, ttl: 86_400_000 } })
@@ -19,25 +23,16 @@ export class MerchantSettlementExportController {
     @Res() res: Response,
   ) {
     if (format !== 'csv') throw new BadRequestException('Only csv settlement exports are supported');
-    const protocol = (req.headers['x-forwarded-proto'] as string | undefined) ?? req.protocol;
-    const result = await this.settlements.requestMerchantCsvExport(
-      req.user.merchantId,
-      from,
-      to,
-      `${protocol}://${req.get('host')}/merchant/settlements`,
-    );
-    if ('csv' in result) {
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', 'attachment; filename="settlements.csv"');
-      res.send(result.csv);
-    } else {
-      res.status(202).json(result);
-    }
+    // Bank account numbers are masked to the last 4 digits in merchant exports (#1211).
+    const result = await this.csvExports.merchantExport(req.user.merchantId, from, to);
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="settlements.csv"');
+    res.send(result.csv);
   }
 
   @Get('export/download/:token')
   async download(@Param('token') token: string, @Res() res: Response) {
-    const record = await this.settlements.getCsvExportByToken(token);
+    const record = await this.csvExports.getByToken(token);
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Content-Disposition', `attachment; filename="${record.fileName}"`);
     res.send(record.fileData);

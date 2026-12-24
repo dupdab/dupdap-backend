@@ -1,9 +1,17 @@
 #!/usr/bin/env ts-node
 /**
  * CI check: fails if there are uncommitted migration files.
- * Ensures generated migrations are always committed before merging.
+ * Ensures generated migrations are always committed before merging,
+ * and that every migration filename follows the required convention.
  */
 import { execSync } from 'child_process';
+import { readdirSync } from 'fs';
+import { join } from 'path';
+
+/** Migration filenames must be `<13-digit timestamp>-<KebabName>.ts` (#1256). */
+const MIGRATION_FILENAME_PATTERN = /^[0-9]{13}-[A-Za-z0-9-]+\.ts$/;
+
+const MIGRATIONS_DIR = join(process.cwd(), 'src/database/migrations');
 
 let output = '';
 try {
@@ -29,4 +37,30 @@ if (output.trim().length > 0) {
   process.exit(1);
 }
 
-console.log('Migration check passed: no uncommitted migration files.');
+let migrationFiles: string[] = [];
+try {
+  migrationFiles = readdirSync(MIGRATIONS_DIR).filter((name) => name.endsWith('.ts'));
+} catch (err) {
+  console.error('ERROR: Failed to read migration directory:');
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exit(1);
+}
+
+const misnamed = migrationFiles.filter((name) => !MIGRATION_FILENAME_PATTERN.test(name));
+if (misnamed.length > 0) {
+  console.error('ERROR: Migration files with invalid names detected:');
+  for (const name of misnamed) {
+    console.error(`  ${name}`);
+  }
+  console.error('');
+  console.error(
+    `Migration filenames must match ^[0-9]{13}-[A-Za-z0-9-]+\\.ts$ ` +
+      '(a 13-digit millisecond timestamp prefix, a hyphen, and a alphanumeric/kebab-case name), ' +
+      'e.g. 1772500000000-AddMerchantSuspensionNotes.ts. ' +
+      'Misnamed migrations can run out of order or be skipped entirely. ' +
+      'Rename the file(s) above to the correct format and commit the rename.',
+  );
+  process.exit(1);
+}
+
+console.log('Migration check passed: no uncommitted or misnamed migration files.');

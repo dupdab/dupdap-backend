@@ -6,6 +6,25 @@ export const RPC_BASE_DELAY_MS = 250;
 export const RPC_CIRCUIT_FAILURE_THRESHOLD = 5;
 export const RPC_CIRCUIT_RESET_MS = 30_000;
 
+function readPositiveIntEnv(name: string, fallback: number): number {
+  const raw = process.env[name];
+  if (raw === undefined || raw.trim() === '') {
+    return fallback;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+/** Consecutive failures before the Soroban RPC circuit opens (env-configurable). */
+export function getRpcCircuitFailureThreshold(): number {
+  return readPositiveIntEnv('SOROBAN_CIRCUIT_BREAKER_THRESHOLD', RPC_CIRCUIT_FAILURE_THRESHOLD);
+}
+
+/** How long the circuit stays open before a half-open probe (env-configurable). */
+export function getRpcCircuitResetMs(): number {
+  return readPositiveIntEnv('SOROBAN_CIRCUIT_BREAKER_RESET_MS', RPC_CIRCUIT_RESET_MS);
+}
+
 /** True for outages and timeouts that are worth retrying (not for rejected requests). */
 export function isTransientRpcError(error: unknown): boolean {
   const candidate = error as
@@ -60,8 +79,8 @@ export class SorobanRpcResilience<C> {
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.breaker = new CircuitBreaker({
       name: options.name,
-      failureThreshold: RPC_CIRCUIT_FAILURE_THRESHOLD,
-      resetTimeoutMs: RPC_CIRCUIT_RESET_MS,
+      failureThreshold: getRpcCircuitFailureThreshold(),
+      resetTimeoutMs: getRpcCircuitResetMs(),
       onStateChange: (state) => {
         this.options.onCircuitStateChange?.(state);
         if (state === 'open') {
@@ -126,7 +145,8 @@ export class SorobanRpcResilience<C> {
           throw error;
         }
 
-        const delayMs = RPC_BASE_DELAY_MS * 2 ** (attempt - 1);
+        const baseDelayMs = RPC_BASE_DELAY_MS * 2 ** (attempt - 1);
+        const delayMs = Math.round(baseDelayMs * (0.8 + Math.random() * 0.4));
         this.logger.warn(
           `Soroban RPC ${action} failed on ${endpoint} attempt ${attempt}; retrying in ${delayMs}ms`,
         );

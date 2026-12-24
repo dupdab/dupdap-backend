@@ -56,6 +56,22 @@ function errorCodeFor(status: number): string {
   return map[status] ?? 'INTERNAL_ERROR';
 }
 
+const RESERVED_ERROR_FIELDS = new Set(['message', 'statusCode', 'error', 'errorCode', 'timestamp', 'path']);
+
+/**
+ * Structured domain errors (an exception response carrying a string `code`,
+ * e.g. `{ code: 'SETTLEMENT_IN_PROGRESS', settlementId }`) keep their `code`
+ * and context fields so clients can act on them. Other responses are unchanged.
+ */
+function domainErrorFields(resp: unknown): Record<string, unknown> {
+  if (!resp || typeof resp !== 'object' || typeof (resp as Record<string, unknown>).code !== 'string') {
+    return {};
+  }
+  return Object.fromEntries(
+    Object.entries(resp as Record<string, unknown>).filter(([key]) => !RESERVED_ERROR_FIELDS.has(key)),
+  );
+}
+
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
   private readonly logger = new Logger(AllExceptionsFilter.name);
@@ -108,6 +124,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         statusCode: status,
         timestamp: new Date().toISOString(),
         path: request?.url ?? '',
+        ...domainErrorFields(resp),
       };
     } else {
       body = {
