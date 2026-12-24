@@ -36,6 +36,7 @@ import { AnalyticsService } from '../analytics/analytics.service';
 import { AmlService } from '../aml/aml.service';
 import { TransactionLimitsService } from './transaction-limits.service';
 import { PaymentConfirmedEventDto } from '../stellar/soroban-event.dto';
+import { WebhookEvent } from '../webhooks/webhook-events';
 import { Settlement, SettlementStatus } from '../settlements/entities/settlement.entity';
 import { CacheService } from '../cache/cache.service';
 import { IDEMPOTENCY_TTL } from './idempotency.interceptor';
@@ -460,7 +461,7 @@ export class PaymentsService {
     }
     await this.recordEvent(payment.id, PaymentEventType.REFUNDED, previousStatus, payment.status, merchantId, { refundAmountUsd: refundAmount.toFixed(6) });
 
-    await this.webhooks.dispatch(payment.merchantId, 'payment.refunded', {
+    await this.webhooks.dispatch(payment.merchantId, WebhookEvent.PAYMENT_REFUNDED, {
       paymentId: payment.id,
       reference: payment.reference,
       refundedAmountUsd: refundAmount.toFixed(6),

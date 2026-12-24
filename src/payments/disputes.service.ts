@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, BadRequestException, UnprocessableEntityException } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException, BadRequestException, Optional, UnprocessableEntityException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThanOrEqual, Repository } from 'typeorm';
 import { Payment, PaymentStatus } from './entities/payment.entity';
@@ -7,6 +7,9 @@ import { Cron } from '@nestjs/schedule';
 import { AdminAlertService } from '../alerts/admin-alert.service';
 import { AdminAlertType } from '../alerts/admin-alert.entity';
 import { SettlementsService } from '../settlements/settlements.service';
+import { EmailService } from '../email/email.service';
+
+export const DISPUTE_RESOLVED_TEMPLATE = 'dispute-resolved';
 
 /** Only payments with a completed settlement have something to contest. */
 export const DISPUTABLE_PAYMENT_STATUSES: readonly PaymentStatus[] = [
@@ -16,10 +19,13 @@ export const DISPUTABLE_PAYMENT_STATUSES: readonly PaymentStatus[] = [
 
 @Injectable()
 export class DisputesService {
+  private readonly logger = new Logger(DisputesService.name);
+
   constructor(@InjectRepository(PaymentDispute) private readonly disputes: Repository<PaymentDispute>,
     @InjectRepository(Payment) private readonly payments: Repository<Payment>,
     private readonly adminAlerts: AdminAlertService,
-    private readonly settlements: SettlementsService) {}
+    private readonly settlements: SettlementsService,
+    @Optional() private readonly email?: EmailService) {}
 
   async raise(paymentId: string, merchantId: string | undefined, customerEmail: string | undefined, reason: string) {
     if (!reason?.trim()) throw new BadRequestException('A dispute reason is required');
@@ -47,8 +53,42 @@ export class DisputesService {
     dispute.status = status; dispute.reviewedBy = adminId; dispute.resolution = resolution ?? null;
     if (status === DisputeStatus.RESOLVED) dispute.resolvedAt = new Date();
     const saved = await this.disputes.save(dispute);
-    if (status === DisputeStatus.RESOLVED) await this.settlements.resumeAfterDisputeResolution(dispute.paymentId);
+    if (status === DisputeStatus.RESOLVED) {
+      await this.settlements.resumeAfterDisputeResolution(dispute.paymentId);
+      await this.notifyResolution(saved);
+    }
     return saved;
+  }
+
+  /**
+   * Emails the outcome of a resolved dispute to both the merchant and the
+   * customer whose funds were held in escrow (#1208). Email failures are
+   * logged and never undo the resolution.
+   */
+  private async notifyResolution(dispute: PaymentDispute): Promise<void> {
+    if (!this.email) return;
+    const payment = await this.payments.findOne({ where: { id: dispute.paymentId }, relations: ['merchant'] });
+    if (!payment) return;
+
+    const details = {
+      subject: `Dispute resolved for payment ${payment.reference}`,
+      reference: payment.reference,
+      outcome: dispute.resolution ?? 'Resolved',
+      refundAmountUsd: payment.refundAmountUsd ?? null,
+      resolvedAt: (dispute.resolvedAt ?? new Date()).toISOString(),
+    };
+    const recipients: Array<{ to: string | undefined; name: string; audience: 'merchant' | 'customer' }> = [
+      { to: payment.merchant?.email, name: payment.merchant?.businessName ?? 'there', audience: 'merchant' },
+      { to: payment.customerEmail, name: 'there', audience: 'customer' },
+    ];
+    for (const { to, name, audience } of recipients) {
+      if (!to) continue;
+      try {
+        await this.email.queue(to, DISPUTE_RESOLVED_TEMPLATE, { ...details, recipientName: name, audience }, payment.merchantId);
+      } catch (err) {
+        this.logger.error(`Failed to send dispute ${dispute.id} resolution email to ${audience}: ${(err as Error).message}`);
+      }
+    }
   }
   @Cron('0 */15 * * * *')
   async escalateOverdue() {

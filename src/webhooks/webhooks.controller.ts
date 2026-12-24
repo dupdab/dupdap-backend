@@ -3,6 +3,7 @@ import { ApiBearerAuth, ApiOperation, ApiProperty, ApiTags } from '@nestjs/swagg
 import { IsArray, IsBoolean, IsInt, IsOptional, IsString, IsUrl, Max, Min } from 'class-validator';
 import { SuperAdminGuard } from '../auth/super-admin.guard';
 import { WebhooksService } from './webhooks.service';
+import { WEBHOOK_EVENTS_DOC } from './webhook-events';
 
 const DEFAULT_MAX_WEBHOOK_ENDPOINTS_PER_MERCHANT = 10;
 
@@ -20,12 +21,13 @@ export class CreateWebhookDto {
   url: string;
 
   @ApiProperty({
-    example: ['payment.completed', 'payment.*'],
+    example: ['payment.refunded', 'payment.*'],
     description:
       'Event subscriptions. Each entry is matched against the emitted event name. ' +
-      'An exact name (e.g. `payment.completed`) matches only that event. ' +
+      'An exact name (e.g. `payment.refunded`) matches only that event. ' +
       'A glob pattern using `*` matches any sequence of characters (e.g. `payment.*` ' +
-      'matches `payment.completed`, `payment.failed`, etc.; `*` alone matches every event).',
+      'matches `payment.refunded`, `payment.failed`, etc.; `*` alone matches every event). ' +
+      `Events: ${WEBHOOK_EVENTS_DOC}.`,
     type: [String],
   })
   @IsArray()
@@ -59,7 +61,7 @@ export class UpdateWebhookDto {
     example: ['payment.*'],
     description:
       'Event subscriptions. Exact names match only that event; glob patterns with `*` ' +
-      'match any sequence of characters (e.g. `payment.*`).',
+      `match any sequence of characters (e.g. \`payment.*\`). Events: ${WEBHOOK_EVENTS_DOC}.`,
     type: [String],
   })
   @IsOptional()
@@ -96,7 +98,8 @@ export class UpdateWebhookDto {
     'Webhook event subscriptions support exact matching and glob-style patterns. ' +
     'An entry without `*` matches only the identical event name. An entry containing ' +
     '`*` is treated as a glob where `*` matches any sequence of characters ' +
-    '(e.g. `payment.*` matches `payment.completed` and `payment.failed`).',
+    '(e.g. `payment.*` matches `payment.refunded` and `payment.failed`). ' +
+    `Events: ${WEBHOOK_EVENTS_DOC}.`,
 })
 export class WebhooksController {
   constructor(private readonly webhooksService: WebhooksService) {}

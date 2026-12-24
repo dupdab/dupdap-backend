@@ -26,6 +26,7 @@ import { RuntimeConfigModule } from '../runtime-config/runtime-config.module';
 import { AdminAlertModule } from '../alerts/admin-alert.module';
 import { AnalyticsModule } from '../analytics/analytics.module';
 import { PrometheusModule } from '../prometheus/prometheus.module';
+import { EmailModule } from '../email/email.module';
 
 @Module({
   imports: [
@@ -43,6 +44,7 @@ import { PrometheusModule } from '../prometheus/prometheus.module';
     RuntimeConfigModule,
     SorobanModule,
     AnalyticsModule,
+    EmailModule,
   ],
   controllers: [PaymentsController, PublicPaymentController, DisputesController],
   providers: [PaymentsService, DisputesService, PaymentExpiryService, IdempotencyInterceptor, PaymentEscrowService, PaymentsSorobanListener, TransactionLimitsService, PaymentCreationRateLimitService],

@@ -1,6 +1,7 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { IsArray, IsOptional, IsString, IsUrl } from 'class-validator';
 import { Transform } from 'class-transformer';
+import { WEBHOOK_EVENTS_DOC } from '../webhook-events';
 
 export class CreateWebhookDto {
   @ApiProperty({ example: 'https://example.com/webhooks/dupdub' })
@@ -9,7 +10,7 @@ export class CreateWebhookDto {
   @Transform(({ value }) => value?.trim())
   url!: string;
 
-  @ApiProperty({ type: [String], example: ['payment.completed'] })
+  @ApiProperty({ type: [String], example: ['payment.refunded'], description: `Events: ${WEBHOOK_EVENTS_DOC}.` })
   @IsArray()
   @IsString({ each: true })
   events!: string[];

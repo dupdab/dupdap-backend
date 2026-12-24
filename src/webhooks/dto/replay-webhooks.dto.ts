@@ -10,7 +10,7 @@ export class ReplayWebhooksDto {
   @IsISO8601()
   to!: string;
 
-  @ApiPropertyOptional({ example: 'payment.completed', description: 'Only replay this event type' })
+  @ApiPropertyOptional({ example: 'payment.refunded', description: 'Only replay this event type' })
   @IsOptional()
   @IsString()
   eventType?: string;

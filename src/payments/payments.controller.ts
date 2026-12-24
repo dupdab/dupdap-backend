@@ -49,6 +49,7 @@ import { TransactionLimitFilter } from './transaction-limit.filter';
 import { PaymentCreationRateLimitService } from './payment-creation-rate-limit.service';
 
 import { maskEmail } from './dto/public-payment-view.dto';
+import { CsvHeaderTooLongError, sanitizeCsvHeaders } from './payment-import.csv';
 
 const DISPUTE_EVIDENCE_MAX_BYTES = 10 * 1024 * 1024;
 const DISPUTE_EVIDENCE_ALLOWED_MIME_TYPES = new Set([
@@ -234,7 +235,8 @@ export class PaymentsController {
   @ApiBadRequestResponse({ description: 'Malformed CSV payload' })
   @ApiResponse({
     status: 422,
-    description: 'One or more rows are missing required fields; no rows were imported',
+    description:
+      'One or more rows are missing required fields, or a column header exceeds 100 characters; no rows were imported',
   })
   @ApiResponse({ status: 500, description: 'Internal server error' })
   async importCsv(
@@ -254,7 +256,17 @@ export class PaymentsController {
       });
     }
 
-    const header = lines[0].split(',').map((h) => h.trim().toLowerCase());
+    // Headers are untrusted: strip formula prefixes / control characters and
+    // reject over-long values before they reach lookups, logs or errors (#1206).
+    let header: string[];
+    try {
+      header = sanitizeCsvHeaders(lines[0].split(',')).map((h) => h.toLowerCase());
+    } catch (error) {
+      if (error instanceof CsvHeaderTooLongError) {
+        throw new UnprocessableEntityException({ message: `CSV import rejected: ${error.message}`, errors: [] });
+      }
+      throw error;
+    }
     const amountIdx = header.indexOf('amount');
     const referenceIdx = header.indexOf('reference');
 
