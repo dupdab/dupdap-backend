@@ -27,6 +27,9 @@ import {
 
 export const ANALYTICS_EXPORT_QUEUE = 'analytics-export';
 
+export const MAX_EXPORT_RANGE_DAYS = 366;
+export const BACKGROUND_EXPORT_RANGE_DAYS = 90;
+
 type AnalyticsPeriod = 'daily' | 'monthly';
 
 interface RequestExportOptions {
@@ -86,7 +89,15 @@ export class AnalyticsExportService {
     if (!Object.values(AnalyticsExportFormat).includes(format as AnalyticsExportFormat)) {
       throw new BadRequestException('format must be csv, json, or pdf');
     }
-    resolveDateRange(period, dateFrom, dateTo);
+    const range = resolveDateRange(period, dateFrom, dateTo);
+    const rangeDays = Math.round(
+      (range.endExclusive.getTime() - range.start.getTime()) / (24 * 60 * 60 * 1000),
+    );
+    if (rangeDays > MAX_EXPORT_RANGE_DAYS) {
+      throw new BadRequestException(
+        `Export range must not exceed ${MAX_EXPORT_RANGE_DAYS} days (requested ${rangeDays} days)`,
+      );
+    }
 
     const requester = await this.merchantsRepo.findOne({ where: { id: requesterId } });
     if (!requester) {
@@ -143,6 +154,21 @@ export class AnalyticsExportService {
     if (!exportRecord) {
       this.logger.warn(`Analytics export not found: ${exportId}`);
       return;
+    }
+
+    const range = resolveDateRange(
+      exportRecord.period,
+      exportRecord.dateFrom ?? undefined,
+      exportRecord.dateTo ?? undefined,
+    );
+    const rangeDays = Math.round(
+      (range.endExclusive.getTime() - range.start.getTime()) / (24 * 60 * 60 * 1000),
+    );
+    if (rangeDays > MAX_EXPORT_RANGE_DAYS) {
+      exportRecord.status = AnalyticsExportStatus.FAILED;
+      exportRecord.errorMessage = `Export range must not exceed ${MAX_EXPORT_RANGE_DAYS} days (requested ${rangeDays} days)`;
+      await this.exportRepo.save(exportRecord);
+      throw new BadRequestException(exportRecord.errorMessage);
     }
 
     exportRecord.status = AnalyticsExportStatus.PROCESSING;

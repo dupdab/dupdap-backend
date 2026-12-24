@@ -21,6 +21,8 @@ import { MerchantSettlementExportController } from './merchant-settlement-export
 
 import { RuntimeConfigModule } from '../runtime-config/runtime-config.module';
 
+import { CacheModule } from '../cache/cache.module';
+
 @Module({
   imports: [
     TypeOrmModule.forFeature([Settlement, Payment, AuditLog, SettlementExport]),
@@ -34,6 +36,7 @@ import { RuntimeConfigModule } from '../runtime-config/runtime-config.module';
     CronModule,
     RetryModule,
     RuntimeConfigModule,
+    CacheModule,
   ],
   controllers: [AdminSettlementsController, MerchantSettlementExportController],
   providers: [SettlementsService, SettlementPdfService, SettlementCsvExportService],

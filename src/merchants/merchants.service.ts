@@ -5,7 +5,7 @@ import * as bcrypt from 'bcrypt';
 import * as crypto from 'crypto';
 import Big from 'big.js';
 import { instanceToPlain } from 'class-transformer';
-import { Merchant, MerchantStatus, SettlementFrequency } from './entities/merchant.entity';
+import { Merchant, MerchantStatus, SettlementFrequency, KycStatus } from './entities/merchant.entity';
 import { ApiScope, API_KEY_SCOPES } from '../auth/scopes';
 import { UpdateMerchantDto } from './dto/create-merchant.dto';
 import { UpdateTransactionLimitsDto } from './dto/update-transaction-limits.dto';
@@ -63,6 +63,38 @@ export class MerchantsService {
 
     const before = this.toAuditSnapshot(merchant);
 
+    // #1233: business name changes are auditable and gated. A name that
+    // matches another verified merchant is queued for admin review instead of
+    // being applied immediately (impersonation risk).
+    const nameChangeRequested =
+      dto.businessName !== undefined && dto.businessName !== merchant.businessName;
+    if (nameChangeRequested) {
+      const normalized = dto.businessName.trim().toLowerCase();
+      const verifiedMatches = await this.merchantsRepo.find({
+        where: { kycStatus: KycStatus.VERIFIED },
+        select: ['id', 'businessName'],
+      });
+      const conflict = verifiedMatches.some(
+        (m) => m.id !== id && (m.businessName ?? '').trim().toLowerCase() === normalized,
+      );
+
+      await this.auditLogRepo.save({
+        actor: id,
+        action: 'MERCHANT_BUSINESS_NAME_CHANGE_REQUESTED',
+        resource: `merchant:${id}`,
+        before: { businessName: merchant.businessName ?? null },
+        after: {
+          businessName: dto.businessName,
+          requiresReview: conflict,
+        },
+      });
+
+      if (conflict) {
+        // Do not apply the name; leave it pending admin review.
+        delete dto.businessName;
+      }
+    }
+
     if (dto.businessName !== undefined) merchant.businessName = dto.businessName;
     if (dto.businessType !== undefined) merchant.businessType = dto.businessType;
     if (dto.country !== undefined) merchant.country = dto.country;
@@ -85,6 +117,24 @@ export class MerchantsService {
     });
 
     return updated;
+  }
+
+  /** Pending business-name change requests awaiting admin review (#1233). */
+  async listPendingBusinessNameChanges() {
+    const entries = await this.auditLogRepo.find({
+      where: { action: 'MERCHANT_BUSINESS_NAME_CHANGE_REQUESTED' },
+      order: { createdAt: 'DESC' },
+      take: 200,
+    });
+    return entries
+      .filter((e) => (e.after as Record<string, unknown> | null)?.requiresReview === true)
+      .map((e) => ({
+        auditLogId: e.id,
+        merchantId: String(e.resource ?? '').replace(/^merchant:/, ''),
+        requestedBusinessName: (e.after as Record<string, unknown>).businessName,
+        previousBusinessName: (e.before as Record<string, unknown> | null)?.businessName ?? null,
+        requestedAt: e.createdAt,
+      }));
   }
 
   /** Auditable merchant settings snapshot with bank account masked. */

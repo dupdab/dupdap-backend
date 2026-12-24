@@ -105,7 +105,36 @@ function ipv6InCidr(ip: string, range: string, bits: number): boolean {
   return (ipBytes[fullBytes] & mask) === (rangeBytes[fullBytes] & mask);
 }
 
+/**
+ * Canonicalize an IP address (or the address portion of a CIDR) before
+ * comparison: trim whitespace, lowercase, strip surrounding brackets, and
+ * unwrap IPv6-mapped IPv4 addresses (`::ffff:127.0.0.1` -> `127.0.0.1`) so a
+ * mapped address cannot bypass an IPv4 allowlist entry.
+ */
+export function normalizeIp(addr: string): string {
+  let input = addr.trim().toLowerCase();
+  if (input.startsWith('[') && input.endsWith(']')) input = input.slice(1, -1);
+  const zone = input.indexOf('%');
+  if (zone !== -1) input = input.slice(0, zone);
+  if (input.startsWith('::ffff:')) {
+    const tail = input.slice('::ffff:'.length);
+    if (isIP(tail) === 4) return tail;
+  }
+  return input;
+}
+
+function normalizeCidr(cidr: string): string {
+  const slash = cidr.indexOf('/');
+  if (slash === -1) return normalizeIp(cidr);
+  return `${normalizeIp(cidr.slice(0, slash))}${cidr.slice(slash)}`;
+}
+
 export function ipInCidr(ip: string, cidr: string): boolean {
+  const normalizedIp = normalizeIp(ip);
+  const normalizedCidr = normalizeCidr(cidr);
+  ip = normalizedIp;
+  cidr = normalizedCidr;
+
   if (!cidr.includes('/')) return ip === cidr;
 
   const [range, bitsRaw] = cidr.split('/');
@@ -166,7 +195,7 @@ export function isValidIpOrCidr(entry: string): boolean {
  * `req.socket.remoteAddress` is the last-resort fallback.
  */
 export function getClientIp(req: Request): string {
-  return req.ip ?? req.socket?.remoteAddress ?? '';
+  return normalizeIp(req.ip ?? req.socket?.remoteAddress ?? '');
 }
 
 @Injectable()
@@ -176,9 +205,14 @@ export class IpAllowlistGuard implements CanActivate, OnModuleInit {
   constructor(private readonly config: ConfigService) {}
 
   onModuleInit(): void {
-    const isDev = this.config.get<string>('NODE_ENV') === 'development';
+    const env = this.config.get<string>('NODE_ENV') ?? '';
     const bypassInDev = this.config.get<string>('ADMIN_IP_BYPASS_IN_DEV') === 'true';
-    if (isDev && bypassInDev) {
+    if (bypassInDev && env === 'production') {
+      throw new Error(
+        '[AdminIPBypass] ADMIN_IP_BYPASS_IN_DEV=true is not allowed when NODE_ENV=production',
+      );
+    }
+    if (env === 'development' && bypassInDev) {
       this.logger.warn(
         '[Security] ADMIN_IP_BYPASS_IN_DEV is enabled: admin IP allowlist is bypassed because NODE_ENV is development',
       );
@@ -186,19 +220,22 @@ export class IpAllowlistGuard implements CanActivate, OnModuleInit {
   }
 
   canActivate(context: ExecutionContext): boolean {
-    const isDev = this.config.get<string>('NODE_ENV') === 'development';
+    const env = this.config.get<string>('NODE_ENV') ?? '';
     const bypassInDev = this.config.get<string>('ADMIN_IP_BYPASS_IN_DEV') === 'true';
 
-    if (isDev && bypassInDev) return true;
+    const req = context.switchToHttp().getRequest<Request>();
+    const clientIp = getClientIp(req);
+
+    if (env === 'development' && bypassInDev) {
+      this.logger.warn(`[AdminIPBypass] Bypassed IP check for ${clientIp} in ${env}`);
+      return true;
+    }
 
     const raw = this.config.get<string>('ADMIN_ALLOWED_IPS', '');
     const allowedEntries = raw
       .split(',')
-      .map((s) => s.trim())
+      .map((s) => normalizeCidr(s.trim()))
       .filter(Boolean);
-
-    const req = context.switchToHttp().getRequest<Request>();
-    const clientIp = getClientIp(req);
 
     if (allowedEntries.length === 0 || !allowedEntries.some((entry) => ipInCidr(clientIp, entry))) {
       this.logger.warn(

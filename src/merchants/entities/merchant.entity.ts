@@ -20,7 +20,14 @@ export enum MerchantStatus {
   ACTIVE = 'active',
   SUSPENDED = 'suspended',
   PENDING = 'pending',
+  DELETED = 'deleted',
 }
+
+/** Placeholder merchant ID that retains payment/settlement records after erasure. */
+export const DELETED_MERCHANT_ID = 'deleted-merchant';
+
+/** Days a soft-deleted merchant is retained before an admin may hard-delete it. */
+export const MERCHANT_RETENTION_DAYS = 30;
 
 export enum MerchantRole {
   ADMIN = 'admin',
@@ -256,6 +263,10 @@ export class Merchant {
   @Column({ type: 'jsonb', nullable: true })
   kycDocuments: Array<{ name: string; mimeType: string; data: string }> | null;
 
+  /** Timestamp of GDPR soft-deletion (PII anonymised); null while active. */
+  @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true, default: null })
+  deletedAt: Date | null;
+
   @Column({ type: 'boolean', default: false })
   suspended: boolean;
 
@@ -290,6 +301,10 @@ export class Merchant {
   /** UTC timestamp at which this API key expires. Null means the key never expires. */
   @Column({ type: 'timestamptz', nullable: true, default: null })
   apiKeyExpiresAt: Date | null;
+
+  /** UTC timestamp of the last successful API key authentication. Null means never used. */
+  @Column({ name: 'api_key_last_used_at', type: 'timestamptz', nullable: true, default: null })
+  apiKeyLastUsedAt: Date | null;
 
   /** Set to the timestamp when the 14-day expiry-reminder email was sent. Null means not yet sent. */
   @Column({ type: 'timestamptz', nullable: true, default: null })
@@ -361,6 +376,11 @@ export class Merchant {
 
   @Column({ default: false })
   totpEnabled: boolean;
+
+  /** Bcrypt hashes of single-use TOTP recovery codes (#1220). */
+  @Exclude()
+  @Column({ name: 'totp_recovery_code_hashes', type: 'text', array: true, default: () => "'{}'" })
+  totpRecoveryCodeHashes: string[];
 
   @Column({ nullable: true, type: 'text' })
   allowedIps: string | null;

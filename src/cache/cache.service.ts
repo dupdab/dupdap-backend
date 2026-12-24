@@ -136,6 +136,27 @@ export class CacheService implements OnModuleInit, OnModuleDestroy {
     await this.redis.set(this.k(key), this.encode(value), 'EX', ttl);
   }
 
+  /**
+   * Acquires a distributed lock (SET NX PX). Returns a token to pass to
+   * releaseLock, or null when the lock is already held.
+   */
+  async acquireLock(key: string, ttlMs: number): Promise<string | null> {
+    const token = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const result = await this.redis.set(this.k(key), token, 'PX', ttlMs, 'NX');
+    return result === 'OK' ? token : null;
+  }
+
+  /** Releases a lock only if it is still held with the given token. */
+  async releaseLock(key: string, token: string): Promise<boolean> {
+    const released = await this.redis.eval(
+      "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end",
+      1,
+      this.k(key),
+      token,
+    );
+    return Number(released) === 1;
+  }
+
   async del(key: string): Promise<void> {
     await this.redis.del(this.k(key));
     await this.redis.publish(CACHE_INVALIDATION_CHANNEL, key);

@@ -1,4 +1,10 @@
-import { Injectable, Logger, UnauthorizedException, ConflictException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  UnauthorizedException,
+  ConflictException,
+  UnprocessableEntityException,
+} from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -9,6 +15,22 @@ import { RegisterDto } from './dto/register.dto';
 import { LoginDto } from './dto/login.dto';
 import type { AuthTokenResponseDto } from './dto/auth-token-response.dto';
 import { CacheService } from '../cache/cache.service';
+import {
+  DEFAULT_DISPOSABLE_EMAIL_DOMAINS,
+  DISPOSABLE_EMAIL_CACHE_KEY,
+  isDisposableDomain,
+  normalizeEmailDomain,
+} from './disposable-email';
+
+/**
+ * Hash a password reset token for storage/lookup (#1222).
+ *
+ * Only the SHA-256 digest is persisted, so a leaked `password_reset_tokens`
+ * row cannot be replayed to take over an account.
+ */
+export function hashPasswordResetToken(token: string): string {
+  return createHash('sha256').update(token).digest('hex');
+}
 
 /** Failed login attempts allowed before the account is locked. */
 export const MAX_FAILED_LOGIN_ATTEMPTS = 5;
@@ -19,6 +41,9 @@ export const LOGIN_LOCKOUT_SECONDS = 15 * 60;
 export const BLACKLIST_NEGATIVE_CACHE_MAX_ENTRIES = 1000;
 /** TTL (ms) for a cached "not blacklisted" answer. */
 export const BLACKLIST_NEGATIVE_CACHE_TTL_MS = 60_000;
+
+/** Default maximum number of concurrent sessions allowed per merchant (#1221). */
+export const DEFAULT_MAX_CONCURRENT_SESSIONS = 5;
 
 interface NegativeCacheEntry {
   expiresAt: number;
@@ -106,7 +131,31 @@ export class AuthService {
     private readonly cache: CacheService,
   ) {}
 
+  /** Full blocklist: static defaults plus admin-added domains. */
+  async getDisposableEmailDomains(): Promise<string[]> {
+    const extra = (await this.cache.get<string[]>(DISPOSABLE_EMAIL_CACHE_KEY)) ?? [];
+    return [...new Set([...DEFAULT_DISPOSABLE_EMAIL_DOMAINS, ...extra])];
+  }
+
+  /** Adds a domain to the runtime blocklist. Returns the normalised domain. */
+  async addDisposableEmailDomain(domain: string): Promise<string> {
+    const normalized = normalizeEmailDomain(domain);
+    const extra = (await this.cache.get<string[]>(DISPOSABLE_EMAIL_CACHE_KEY)) ?? [];
+    if (!extra.includes(normalized)) {
+      await this.cache.set(DISPOSABLE_EMAIL_CACHE_KEY, [...extra, normalized]);
+    }
+    return normalized;
+  }
+
   async register(dto: RegisterDto): Promise<AuthTokenResponseDto> {
+    const blocklist = await this.getDisposableEmailDomains();
+    if (isDisposableDomain(dto.email, blocklist)) {
+      throw new UnprocessableEntityException({
+        code: 'DISPOSABLE_EMAIL_NOT_ALLOWED',
+        message: 'Disposable email addresses are not allowed',
+      });
+    }
+
     const existing = await this.merchants.findOne({ where: { email: dto.email } });
     if (existing) throw new ConflictException('Email already registered');
 
@@ -185,6 +234,62 @@ export class AuthService {
     return { accessToken: this.signToken(merchant.id, merchant.email, merchant.role), merchant };
   }
 
+  /** Number of single-use TOTP recovery codes issued when 2FA is enabled. */
+  static readonly RECOVERY_CODE_COUNT = 8;
+
+  /**
+   * Generate 8 single-use TOTP recovery codes, store only their bcrypt hashes
+   * on the merchant, and return the plaintext codes once (#1220).
+   */
+  async generateTotpRecoveryCodes(merchantId: string): Promise<string[]> {
+    const codes = Array.from({ length: AuthService.RECOVERY_CODE_COUNT }, () =>
+      randomUUID().replace(/-/g, '').slice(0, 10).toUpperCase(),
+    );
+    const hashes = await Promise.all(codes.map((code) => bcrypt.hash(code, 10)));
+
+    await this.merchants.update(merchantId, { totpRecoveryCodeHashes: hashes });
+
+    return codes;
+  }
+
+  /**
+   * Consume a single-use TOTP recovery code and issue a JWT (#1220).
+   * The matching hash is removed so the code cannot be reused.
+   */
+  async recoverWithTotpCode(email: string, code: string): Promise<AuthTokenResponseDto> {
+    const normalized = email.toLowerCase();
+    const merchant = await this.merchants.findOne({
+      where: { email: normalized },
+      select: ['id', 'email', 'role', 'status', 'suspended', 'totpRecoveryCodeHashes'],
+    });
+
+    if (!merchant || !merchant.totpRecoveryCodeHashes?.length) {
+      throw new UnauthorizedException('Invalid recovery code');
+    }
+
+    if (merchant.status === MerchantStatus.SUSPENDED || merchant.suspended) {
+      throw new UnauthorizedException('Account suspended');
+    }
+
+    const hashes = merchant.totpRecoveryCodeHashes;
+    let matchedIndex = -1;
+    for (let i = 0; i < hashes.length; i += 1) {
+      if (await bcrypt.compare(code, hashes[i])) {
+        matchedIndex = i;
+        break;
+      }
+    }
+
+    if (matchedIndex === -1) {
+      throw new UnauthorizedException('Invalid recovery code');
+    }
+
+    const remaining = hashes.filter((_, i) => i !== matchedIndex);
+    await this.merchants.update(merchant.id, { totpRecoveryCodeHashes: remaining });
+
+    return { accessToken: this.signToken(merchant.id, merchant.email, merchant.role), merchant };
+  }
+
   /** Revoke a session and invalidate its cached negative lookup immediately. */
   async logout(jti: string, ttlSeconds: number): Promise<void> {
     this.negativeBlacklistCache.delete(jti);
@@ -218,7 +323,24 @@ export class AuthService {
     });
 
     if (!merchant?.apiKeyHash) return null;
-    return (await bcrypt.compare(rawKey, merchant.apiKeyHash)) ? merchant : null;
+    if (!(await bcrypt.compare(rawKey, merchant.apiKeyHash))) return null;
+
+    this.touchApiKeyLastUsed(merchant.id);
+    return merchant;
+  }
+
+  /**
+   * Fire-and-forget update of the API key last-used timestamp (#1224).
+   * Never blocks or fails the auth request.
+   */
+  private touchApiKeyLastUsed(merchantId: string): void {
+    void this.merchants
+      .update({ id: merchantId }, { apiKeyLastUsedAt: new Date() })
+      .catch((err) =>
+        this.logger.warn(
+          `Failed to update apiKeyLastUsedAt for merchant ${merchantId}: ${err?.message ?? err}`,
+        ),
+      );
   }
 
   private async registerFailedLogin(email: string): Promise<void> {

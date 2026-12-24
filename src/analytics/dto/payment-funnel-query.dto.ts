@@ -19,4 +19,8 @@ export class PaymentFunnelQueryDto {
   @IsString()
   @Transform(({ value }) => value?.toLowerCase())
   period?: 'day' | 'week' | 'month';
+
+  @IsOptional()
+  @IsString()
+  timezone?: string;
 }
