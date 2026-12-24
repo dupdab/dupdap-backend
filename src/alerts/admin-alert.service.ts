@@ -12,6 +12,8 @@ import {
 interface RaiseAlertInput {
   type: AdminAlertType;
   dedupeKey: string;
+  /** Merchant the alert is scoped to. Included in the dedup key so the same alert type for different merchants fires independently (#1254). */
+  merchantId?: string | null;
   message: string;
   metadata?: Record<string, unknown>;
   thresholdValue: number;
@@ -33,10 +35,16 @@ export class AdminAlertService {
     }
 
     const now = new Date();
+    // Dedup key is scoped per merchant (#1254): {type}:{merchantId}:{dedupeKey}.
+    // Without a merchant scope (global alerts), fall back to the raw dedupe key
+    // so existing rows keep matching.
+    const dedupeKey = input.merchantId
+      ? `${input.type}:${input.merchantId}:${input.dedupeKey}`
+      : input.dedupeKey;
     const existing = await this.adminAlertRepo.findOne({
       where: {
         type: input.type,
-        dedupeKey: input.dedupeKey,
+        dedupeKey,
       },
     });
 
@@ -62,7 +70,7 @@ export class AdminAlertService {
 
     const created = this.adminAlertRepo.create({
       type: input.type,
-      dedupeKey: input.dedupeKey,
+      dedupeKey,
       message: input.message,
       metadata: input.metadata ?? null,
       thresholdValue: input.thresholdValue,
@@ -83,6 +91,25 @@ export class AdminAlertService {
       order: {
         updatedAt: 'DESC',
       },
+    });
+  }
+
+  /**
+   * Fire-and-forget alert used by AdminService (backup restore verification).
+   * Maps onto the deduplicated raise() pipeline.
+   */
+  async sendAlert(input: {
+    severity: string;
+    title: string;
+    message: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<void> {
+    await this.raise({
+      type: AdminAlertType.BACKUP_FAILURE,
+      dedupeKey: `backup-restore:${input.title}`,
+      message: `${input.title}: ${input.message}`,
+      metadata: input.metadata,
+      thresholdValue: 1,
     });
   }
 

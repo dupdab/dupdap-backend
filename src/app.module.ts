@@ -178,9 +178,9 @@ function assertSynchronizeSafe(config: ConfigService): void {
           logging: config.get('NODE_ENV') === 'development',
           // Slow-query profiler (#533): queries slower than this log a WARN
           // with full text + params and bump db_slow_query_total{table}.
-          maxQueryExecutionTime: config.get<number>('DB_SLOW_QUERY_THRESHOLD_MS', 500),
+          maxQueryExecutionTime: config.get<number>('DB_SLOW_QUERY_THRESHOLD_MS', 1000),
           logger: new SlowQueryLogger(
-            config.get<number>('DB_SLOW_QUERY_THRESHOLD_MS', 500),
+            config.get<number>('DB_SLOW_QUERY_THRESHOLD_MS', 1000),
           ),
           extra: {
             max: config.get<number>('DB_POOL_MAX', 10),
