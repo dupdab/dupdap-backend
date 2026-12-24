@@ -1,10 +1,12 @@
-import { ConflictException, ForbiddenException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, GoneException, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { createHash, randomBytes } from 'crypto';
 import { MerchantMember, MemberRole } from './entities/merchant-member.entity';
 import { Merchant } from './entities/merchant.entity';
 import { API_KEY_SCOPES, ApiScope } from '../auth/scopes';
+
+export const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const memberScopes = (role: MemberRole): ApiScope[] => role === MemberRole.OWNER
   ? API_KEY_SCOPES : role === MemberRole.DEVELOPER
@@ -24,6 +26,12 @@ export class TeamService {
     if (user.merchantId === merchantId) return { ...user, memberRole: MemberRole.OWNER };
     const member = await this.members.findOneBy({ merchantId, email: user.email.toLowerCase() });
     if (!member) throw new ForbiddenException('Team membership required');
+    if (!member.inviteAcceptedAt) {
+      if (member.inviteExpiresAt && member.inviteExpiresAt.getTime() <= Date.now())
+        throw new GoneException('Invitation expired');
+      member.inviteAcceptedAt = new Date();
+      await this.members.update(member.id, { inviteAcceptedAt: member.inviteAcceptedAt });
+    }
     return { ...user, merchantId, memberId: member.id, memberRole: member.role };
   }
   async invite(merchantId: string, email: string, role: MemberRole) {

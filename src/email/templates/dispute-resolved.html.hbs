@@ -1,0 +1,11 @@
+<p>Hi {{recipientName}},</p>
+<p>The dispute on the payment below has been resolved.</p>
+<div class="detail-box">
+  <table>
+    <tr><td>Reference</td><td>{{reference}}</td></tr>
+    <tr><td>Outcome</td><td>{{outcome}}</td></tr>
+    {{#if refundAmountUsd}}<tr><td>Refund amount</td><td>${{refundAmountUsd}} USD</td></tr>{{else}}<tr><td>Refund amount</td><td>No refund</td></tr>{{/if}}
+    <tr><td>Resolved At</td><td>{{resolvedAt}}</td></tr>
+  </table>
+</div>
+<p>If you have questions about this outcome, reply to this email or contact support.</p>

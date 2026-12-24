@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { LessThanOrEqual, Repository } from 'typeorm';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -9,10 +9,10 @@ import { PaymentsService } from '../payments/payments.service';
 import { EmailService } from '../email/email.service';
 import { CronJobService } from '../cron/cron-job.service';
 import { AuditService } from '../audit/audit.service';
+import { computeNextChargeAt } from './recurring-schedule';
 
 /** How long before a charge the merchant is notified. */
 const NOTIFY_LEAD_MS = 24 * 60 * 60 * 1000;
-const DAY_MS = 24 * 60 * 60 * 1000;
 
 @Injectable()
 export class RecurringPaymentsService {
@@ -30,13 +30,20 @@ export class RecurringPaymentsService {
   ) {}
 
   async create(merchantId: string, dto: CreateRecurringPaymentDto): Promise<RecurringPayment> {
+    if (!!dto.intervalDays === !!dto.intervalMonths) {
+      throw new BadRequestException('Provide exactly one of intervalDays or intervalMonths');
+    }
+    const firstChargeAt = dto.startAt ? new Date(dto.startAt) : new Date();
     const subscription = this.recurringRepo.create({
       merchantId,
       amountUsd: String(dto.amountUsd),
       description: dto.description,
-      intervalDays: dto.intervalDays,
+      intervalDays: dto.intervalDays ?? null,
+      intervalMonths: dto.intervalMonths ?? null,
+      // Month-based schedules keep returning to this UTC day (#1207).
+      anchorDay: dto.intervalMonths ? firstChargeAt.getUTCDate() : null,
       status: RecurringPaymentStatus.ACTIVE,
-      nextChargeAt: dto.startAt ? new Date(dto.startAt) : new Date(),
+      nextChargeAt: firstChargeAt,
       notifiedForChargeAt: null,
     });
     return this.recurringRepo.save(subscription);
@@ -128,7 +135,7 @@ export class RecurringPaymentsService {
         // Claim the cycle before charging so overlapping runs cannot double-charge.
         const claim = await this.recurringRepo.update(
           { id: subscription.id, nextChargeAt: chargeAt },
-          { nextChargeAt: new Date(chargeAt.getTime() + subscription.intervalDays * DAY_MS) },
+          { nextChargeAt: computeNextChargeAt(chargeAt, subscription) },
         );
         if (!claim.affected) continue;
 

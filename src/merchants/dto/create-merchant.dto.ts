@@ -1,6 +1,7 @@
 import { IsString, IsOptional } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
+import { IsIsoCountryCode } from '../../common/validators/iso-country.validator';
 
 export class UpdateMerchantDto {
   @ApiPropertyOptional()
@@ -19,6 +20,7 @@ export class UpdateMerchantDto {
   @IsOptional()
   @IsString()
   @Transform(({ value }) => value?.trim())
+  @IsIsoCountryCode()
   country?: string;
 
   @ApiPropertyOptional()

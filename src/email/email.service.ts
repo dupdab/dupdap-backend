@@ -5,6 +5,7 @@ import { InjectQueue } from '@nestjs/bull';
 import { Queue } from 'bull';
 import { EmailLog, EmailStatus } from './entities/email-log.entity';
 import { RetryConfigService } from '../retry/retry-config.service';
+import { withTraceContext } from '../telemetry/queue-trace-context';
 
 export const EMAIL_QUEUE = 'email-jobs';
 
@@ -13,6 +14,8 @@ export interface EmailJobPayload {
   to: string;
   templateAlias: string;
   mergeData: Record<string, unknown>;
+  /** W3C trace context of the enqueueing request (#1273). */
+  traceContext?: Record<string, string>;
 }
 
 @Injectable()
@@ -46,7 +49,7 @@ export class EmailService {
     const emailRetry = this.retryConfig.email;
 
     await this.emailQueue.add(
-      { logId: log.id, to, templateAlias, mergeData },
+      withTraceContext({ logId: log.id, to, templateAlias, mergeData }),
       {
         attempts: emailRetry.maxAttempts + 1,
         backoff: { type: 'fixed', delay: emailRetry.delaysMs[0] ?? 30_000 },

@@ -65,4 +65,43 @@ export class QueueConfigService {
   get stellarMonitorMaxRetries(): number {
     return Number(this.configService.get<number>("STELLAR_MONITOR_RETRY_COUNT", 0));
   }
+
+  /**
+   * Bull stalled-job detection settings per queue.
+   *
+   * `stalledInterval` is how often Bull checks for stalled jobs (ms) and
+   * `maxStalledCount` is how many times a job may stall before it is failed
+   * instead of requeued. Long-running settlement jobs get a generous interval
+   * so they are not falsely detected as stalled.
+   */
+  get stalledJobSettings(): Record<string, { stalledInterval: number; maxStalledCount: number }> {
+    return {
+      settlement: {
+        stalledInterval: Number(
+          this.configService.get<number>("SETTLEMENT_STALLED_INTERVAL_MS", 60000),
+        ),
+        maxStalledCount: Number(
+          this.configService.get<number>("SETTLEMENT_MAX_STALLED_COUNT", 1),
+        ),
+      },
+      "webhook-delivery": {
+        stalledInterval: Number(
+          this.configService.get<number>("WEBHOOK_STALLED_INTERVAL_MS", 10000),
+        ),
+        maxStalledCount: Number(
+          this.configService.get<number>("WEBHOOK_MAX_STALLED_COUNT", 3),
+        ),
+      },
+    };
+  }
+
+  /** Stalled-job settings for a single queue, falling back to Bull defaults. */
+  getStalledJobSettings(queueName: string): { stalledInterval: number; maxStalledCount: number } {
+    return (
+      this.stalledJobSettings[queueName] ?? {
+        stalledInterval: Number(this.configService.get<number>("QUEUE_STALLED_INTERVAL_MS", 30000)),
+        maxStalledCount: Number(this.configService.get<number>("QUEUE_MAX_STALLED_COUNT", 1)),
+      }
+    );
+  }
 }

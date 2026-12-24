@@ -11,4 +11,6 @@ export class MerchantMember {
   @Column() email: string;
   @Column({ type: 'enum', enum: MemberRole, enumName: 'merchant_member_role' }) role: MemberRole;
   @Column({ nullable: true, select: false }) apiKeyHash: string;
+  @Column({ type: 'timestamptz', nullable: true }) inviteExpiresAt: Date | null;
+  @Column({ type: 'timestamptz', nullable: true }) inviteAcceptedAt: Date | null;
 }

@@ -12,6 +12,7 @@ import {
   IsNotEmpty,
   MinLength,
   Max,
+  MaxLength,
 } from 'class-validator';
 import { Type, Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
@@ -54,12 +55,26 @@ export class BatchPaymentItemDto {
   @IsPositive()
   @Max(1440)
   expiryMinutes?: number;
+
+  @ApiPropertyOptional({
+    example: 'order-123-attempt-1',
+    maxLength: 200,
+    description:
+      'Per-item idempotency key. A repeated key returns the cached result for that item only; ' +
+      'other items in the batch are still created. When omitted, the item is keyed by the ' +
+      'X-Request-ID header plus the item contents.',
+  })
+  @IsOptional()
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(200)
+  idempotencyKey?: string;
 }
 
 export class BatchCreatePaymentDto {
   @ApiProperty({
     type: [BatchPaymentItemDto],
-    description: 'Between 1 and 20 payment requests to create atomically',
+    description: 'Between 1 and 20 payment requests; new items are created atomically, duplicates are answered per item',
     minItems: 1,
     maxItems: 20,
   })
@@ -83,14 +98,25 @@ export class BatchPaymentResultItemDto {
 
   @ApiProperty({ description: 'QR code (data URL) encoding the Stellar URI' })
   qrCode: string;
+
+  @ApiProperty({
+    description: 'True when this item was a duplicate and the cached result of the original request is returned',
+  })
+  duplicate: boolean;
 }
 
 export class BatchPaymentResultDto {
   @ApiProperty({ description: 'IDs of all created payments in order' })
   paymentIds: string[];
 
-  @ApiProperty({ description: 'Total number of payments created' })
+  @ApiProperty({ description: 'Total number of items in the response (created + duplicate)' })
   count: number;
+
+  @ApiProperty({ description: 'Number of payments newly created by this request' })
+  createdCount: number;
+
+  @ApiProperty({ description: 'Number of items answered from the idempotency cache' })
+  duplicateCount: number;
 
   @ApiProperty({
     type: [BatchPaymentResultItemDto],

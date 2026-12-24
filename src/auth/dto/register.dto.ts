@@ -1,6 +1,7 @@
 import { IsEmail, IsString, MinLength, IsOptional, Matches } from 'class-validator';
 import { Transform } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsIsoCountryCode } from '../../common/validators/iso-country.validator';
 
 export class RegisterDto {
   @ApiProperty({ example: 'merchant@example.com' })
@@ -32,5 +33,6 @@ export class RegisterDto {
   @IsOptional()
   @IsString()
   @Transform(({ value }) => value?.trim())
+  @IsIsoCountryCode()
   country?: string;
 }

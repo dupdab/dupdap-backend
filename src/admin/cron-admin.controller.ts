@@ -1,6 +1,22 @@
 import { ApiOperation as AdminOperation, ApiResponse as AdminResponse, ApiBearerAuth as AdminBearer } from '@nestjs/swagger';
 import { ApiErrors } from '../common/api-errors.decorator';
-import { Controller, Get, Post, Param, Query, Body, UseGuards, BadRequestException, InternalServerErrorException } from '@nestjs/common';
+import {
+  Controller,
+  Get,
+  Post,
+  Param,
+  Query,
+  Body,
+  UseGuards,
+  BadRequestException,
+  InternalServerErrorException,
+  HttpException,
+  HttpStatus,
+  Logger,
+  Req,
+  Res,
+} from '@nestjs/common';
+import type { Request, Response } from 'express';
 import { ApiTags, ApiOperation, ApiQuery } from '@nestjs/swagger';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
@@ -46,7 +62,12 @@ interface PaginatedHistoryDto {
 @ApiErrors()
 @AdminBearer('bearer')
 @Controller({ path: 'admin/crons', version: '1' })
+const MANUAL_TRIGGER_WINDOW_MS = 60_000;
+
 export class CronAdminController {
+  private readonly logger = new Logger(CronAdminController.name);
+  private readonly manualTriggerWindows = new Map<string, number>();
+
   constructor(
     @InjectRepository(CronJobLog)
     private logRepo: Repository<CronJobLog>,
@@ -134,13 +155,47 @@ export class CronAdminController {
   }
 
   @AdminResponse({ status: 201, description: 'Successful response' })
+  @AdminResponse({ status: 429, description: 'Manual trigger rate limit exceeded' })
   @Post(':jobName/trigger')
-  @ApiOperation({ summary: 'Manual trigger' })
-  async triggerJob(@Param('jobName') jobName: string) {
+  @ApiOperation({
+    summary: 'Manual trigger',
+    description:
+      'Rate limited to one manual trigger per job per minute. Returns 429 with ' +
+      'Retry-After when the limit is exceeded.',
+  })
+  async triggerJob(
+    @Param('jobName') jobName: string,
+    @Req() req: Request & { user?: { id?: string; merchantId?: string } },
+    @Res({ passthrough: true }) res: Response,
+  ) {
     const registered = this.jobRegistry.getRegisteredJobs();
     if (!registered.includes(jobName)) {
       throw new BadRequestException(`Unknown job: ${jobName}`);
     }
+
+    const now = Date.now();
+    const lastTriggeredAt = this.manualTriggerWindows.get(jobName);
+    if (lastTriggeredAt !== undefined && now - lastTriggeredAt < MANUAL_TRIGGER_WINDOW_MS) {
+      const retryAfterSeconds = Math.max(
+        1,
+        Math.ceil((lastTriggeredAt + MANUAL_TRIGGER_WINDOW_MS - now) / 1000),
+      );
+      res.setHeader('Retry-After', String(retryAfterSeconds));
+      throw new HttpException(
+        {
+          statusCode: HttpStatus.TOO_MANY_REQUESTS,
+          message: `Manual trigger for job ${jobName} is limited to once per minute`,
+          retryAfter: retryAfterSeconds,
+        },
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    this.manualTriggerWindows.set(jobName, now);
+
+    const actorId = req.user?.id ?? req.user?.merchantId ?? 'unknown';
+    this.logger.log(
+      `Manual cron trigger: job=${jobName} actor=${actorId} timestamp=${new Date(now).toISOString()}`,
+    );
 
     try {
       await this.jobRegistry.trigger(jobName);

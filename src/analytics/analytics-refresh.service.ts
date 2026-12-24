@@ -1,7 +1,7 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { Cron, CronExpression, Interval } from '@nestjs/schedule';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Gauge } from 'prom-client';
+import { Counter, Gauge } from 'prom-client';
 import { Repository } from 'typeorm';
 import { AdminAlertType } from '../alerts/admin-alert.entity';
 import { AdminAlertService } from '../alerts/admin-alert.service';
@@ -38,6 +38,19 @@ export const analyticsRefreshLastSuccessTimestamp = new Gauge({
 
 /** A refresh running longer than this raises an admin alert. */
 export const ANALYTICS_REFRESH_SLOW_MS = 60_000;
+
+/** Redis lock key guarding against concurrent refreshes of the view. */
+export const ANALYTICS_REFRESH_LOCK_KEY = 'mv-meta:mv_daily_payment_volume:refresh_lock';
+
+/** TTL of the refresh lock; long enough to cover a slow refresh, short enough to self-heal. */
+export const ANALYTICS_REFRESH_LOCK_TTL_SECONDS = 5 * 60;
+
+/** Number of refresh attempts skipped because another refresh held the lock. */
+export const analyticsRefreshLockContentionTotal = new Counter({
+  name: 'analytics_refresh_lock_contention_total',
+  help: 'Number of analytics materialized view refreshes skipped due to lock contention',
+  labelNames: ['view'],
+});
 
 const VIEW_NAME = 'mv_daily_payment_volume';
 

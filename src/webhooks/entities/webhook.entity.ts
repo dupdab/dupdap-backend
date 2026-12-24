@@ -64,6 +64,10 @@ export class Webhook {
   @Column({ default: 0 })
   failureCount: number;
 
+  /** Outbound delivery timeout in milliseconds (3s–30s, default 10s) (#1238). */
+  @Column({ type: 'int', default: 10000 })
+  timeoutMs: number;
+
   @Column({ nullable: true })
   lastDeliveredAt: Date;
 

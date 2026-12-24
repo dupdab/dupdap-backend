@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import * as Sentry from '@sentry/nestjs';
+import { getCorrelationId } from '../correlation-id.context';
 
 interface RequestWithUser {
   user?: { merchantId?: string; email?: string; role?: string };
@@ -16,6 +17,18 @@ export class SentryInterceptor implements NestInterceptor {
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const request = context.switchToHttp().getRequest<RequestWithUser>();
     const user = request.user;
+
+    // Link Sentry events to request logs (#1270). The isolation scope is per
+    // request, so these survive past the short-lived withScope below.
+    const scope0 = Sentry.getIsolationScope();
+    const correlationId = getCorrelationId();
+    if (correlationId) {
+      scope0.setTag('correlationId', correlationId);
+      scope0.setExtra('correlationId', correlationId);
+    }
+    if (user?.merchantId) {
+      scope0.setTag('merchantId', user.merchantId);
+    }
 
     Sentry.withScope((scope) => {
       if (user) {

@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import Big from 'big.js';
 import { InjectRepository } from '@nestjs/typeorm';
 import { ConfigService } from '@nestjs/config';
@@ -8,6 +8,10 @@ import { Payment } from '../payments/entities/payment.entity';
 import { EmailService } from '../email/email.service';
 import { Cron } from '@nestjs/schedule';
 import { MetricsService } from '../prometheus/metrics.service';
+import { flagAgeBucket, parseList, pickReviewer } from './aml-reviewer-assignment';
+import { sumRefundedUsd } from './aml-refund-velocity';
+import { netAmountUsd } from './aml-net-amount';
+import { isBlockedAddress, loadBlockedAddresses, SANCTIONED_ADDRESS_CODE } from './aml-address-blocklist';
 
 const HIGH_VALUE_THRESHOLD_USD = 10_000;
 const HIGH_VELOCITY_LIMIT = 50;
@@ -29,9 +33,11 @@ export class AmlService {
   ) {}
 
   async checkAndFlag(payment: Payment): Promise<void> {
-    if (new Big(payment.amountUsd).gte(HIGH_VALUE_THRESHOLD_USD)) {
+    const netUsd = netAmountUsd(payment);
+    if (netUsd.gte(HIGH_VALUE_THRESHOLD_USD)) {
       await this.createFlag(payment.merchantId, payment.id, AmlFlagReason.HIGH_VALUE, {
         amountUsd: payment.amountUsd,
+        netAmountUsd: netUsd.toString(),
       });
     }
 
@@ -50,6 +56,31 @@ export class AmlService {
     }
   }
 
+  /** Refund velocity: sums refunds to the same customer wallet in the rolling 24h window; call after the refund is saved. */
+  async checkRefund(payment: Payment): Promise<void> {
+    if (!payment.customerWalletAddress) return;
+    const windowStart = new Date(Date.now() - VELOCITY_WINDOW_MS);
+    const refunded = await this.paymentsRepo.find({
+      where: { customerWalletAddress: payment.customerWalletAddress, refundedAt: MoreThanOrEqual(windowStart) },
+    });
+    const total = sumRefundedUsd(refunded);
+    if (total.gte(HIGH_VALUE_THRESHOLD_USD)) {
+      await this.createFlag(payment.merchantId, payment.id, AmlFlagReason.HIGH_VELOCITY, {
+        refundedTotalUsd24h: total.toString(),
+        refundCount: refunded.length,
+      });
+    }
+  }
+
+  /** Throws 403 with code SANCTIONED_ADDRESS if the wallet is on the configured blocklist. */
+  assertAddressAllowed(address: string | null | undefined): void {
+    const blocked = loadBlockedAddresses((k) => this.configService.get<string>(k));
+    if (isBlockedAddress(blocked, address)) {
+      this.logger.warn('Payment rejected: wallet address is on the AML blocklist');
+      throw new ForbiddenException({ code: SANCTIONED_ADDRESS_CODE, message: 'Wallet address is blocked' });
+    }
+  }
+
   private async createFlag(
     merchantId: string,
     paymentId: string,
@@ -59,7 +90,9 @@ export class AmlService {
     const configuredSla = Number(this.configService.get<string>('AML_SLA_HOURS') ?? 24);
     const slaHours = Number.isFinite(configuredSla) && configuredSla > 0 ? configuredSla : 24;
     const slaDeadline = new Date(Date.now() + slaHours * 60 * 60 * 1000);
-    const flag = this.amlRepo.create({ merchantId, paymentId, reason, metadata, slaDeadline });
+    const reviewers = parseList(this.configService.get<string>('AML_REVIEWERS'));
+    const assignedTo = pickReviewer(reviewers, reviewers.length ? await this.amlRepo.count() : 0);
+    const flag = this.amlRepo.create({ merchantId, paymentId, reason, metadata, slaDeadline, assignedTo });
     await this.amlRepo.save(flag);
     this.logger.warn(`AML flag created: ${reason} for merchant ${merchantId}`);
 
@@ -130,6 +163,8 @@ export class AmlService {
     let count = 0;
     for (const flag of overdue) {
       flag.status = AmlFlagStatus.ESCALATED;
+      flag.escalatedAt = now;
+      flag.assignedTo = this.configService.get<string>('AML_SUPERVISOR') || flag.assignedTo;
       await this.amlRepo.save(flag);
       count++;
       const adminEmail = this.configService.get<string>('SUPERADMIN_EMAIL') || this.configService.get<string>('ADMIN_ALERT_EMAIL');
@@ -158,6 +193,15 @@ export class AmlService {
     this.metrics?.openAmlFlags.set(openCount);
     this.metrics?.amlResolutionTimeSeconds.set(Number(resolved?.average ?? 0));
   }
+  /** Unreviewed (pending/escalated) flag counts with age buckets for the admin dashboard. */
+  async getUnreviewedSummary() {
+    const flags = await this.amlRepo.find({ where: { status: In([AmlFlagStatus.PENDING, AmlFlagStatus.ESCALATED]) } });
+    const now = new Date();
+    const buckets = { fresh: 0, aging: 0, stale: 0 };
+    for (const f of flags) buckets[flagAgeBucket(f.createdAt, now)]++;
+    return { total: flags.length, ...buckets };
+  }
+
   async findByMerchant(merchantId: string) {
     return this.amlRepo.find({ where: { merchantId }, order: { createdAt: 'DESC' } });
   }
