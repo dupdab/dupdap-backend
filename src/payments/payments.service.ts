@@ -566,6 +566,42 @@ export class PaymentsService {
   }
 
   /**
+   * Soft-deletes a payment (#1210): the row keeps its id so settlements and
+   * audit logs that reference it still resolve, while every TypeORM query
+   * (find / query builder) excludes it via the deletedAt column.
+   */
+  async softDelete(id: string): Promise<{ id: string; deletedAt: Date }> {
+    const payment = await this.paymentsRepo.findOne({ where: { id } });
+    if (!payment) throw new NotFoundException('Payment not found');
+    await this.paymentsRepo.softDelete(id);
+    return { id, deletedAt: new Date() };
+  }
+
+  /**
+   * Admin-only permanent delete (#1210). Allowed only for a payment that is
+   * already soft-deleted and not linked to a settlement, so no settlement
+   * foreign key is left dangling. The justification is captured in the audit log.
+   */
+  async hardDelete(id: string, justification: string): Promise<{ id: string; deleted: true }> {
+    if (!justification || justification.trim().length < 20) {
+      throw new BadRequestException('A justification of at least 20 characters is required');
+    }
+    const payment = await this.paymentsRepo.findOne({ where: { id }, withDeleted: true });
+    if (!payment) throw new NotFoundException('Payment not found');
+    if (!payment.deletedAt) {
+      throw new ConflictException('Soft-delete the payment before deleting it permanently');
+    }
+    if (payment.settlementId) {
+      throw new ConflictException(
+        `Payment is linked to settlement ${payment.settlementId}; it cannot be permanently deleted`,
+      );
+    }
+    await this.paymentsRepo.delete(id);
+    this.logger.warn(`Payment ${id} permanently deleted. Justification: ${justification.trim()}`);
+    return { id, deleted: true };
+  }
+
+  /**
    * Rejects with 409 when the payment is linked to a settlement that is still
    * PENDING or PROCESSING, so a cancel can never orphan an in-flight settlement.
    */
