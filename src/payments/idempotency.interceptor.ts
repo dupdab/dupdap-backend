@@ -24,13 +24,14 @@ export class IdempotencyInterceptor implements NestInterceptor {
 
     if (!requestId || typeof requestId !== 'string' || requestId.length > 200) return next.handle();
 
+    const merchantId = request.user?.merchantId ?? request.user?.id ?? null;
     const requestHash = crypto.createHash('sha256').update(JSON.stringify({
       method: request.method,
       path: request.originalUrl ?? request.url,
-      merchantId: request.user?.merchantId ?? request.user?.id ?? null,
+      merchantId,
       body: request.body,
     })).digest('hex');
-    const cacheKey = `request-dedup:${requestId}`;
+    const cacheKey = `idempotency:${merchantId ?? 'anonymous'}:${requestId}`;
     const cached = await this.cacheService.get<{ hash: string; status: number; body: any }>(cacheKey);
 
     if (cached) {
