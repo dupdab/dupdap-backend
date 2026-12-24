@@ -1,3 +1,5 @@
+import { Logger } from '@nestjs/common';
+import { DataCorruptionException } from '../exceptions/data-corruption.exception';
 import { NumericTransformer } from './numeric.transformer';
 
 describe('NumericTransformer', () => {
@@ -12,6 +14,13 @@ describe('NumericTransformer', () => {
       expect(transformer.to(42)).toBe(42);
       expect(transformer.to(3.14)).toBe(3.14);
     });
+
+    it.each([NaN, Infinity, -Infinity])(
+      'throws DataCorruptionException for invalid numeric value %s',
+      (value) => {
+        expect(() => transformer.to(value)).toThrow(DataCorruptionException);
+      },
+    );
 
     it('should return null when value is null', () => {
       expect(transformer.to(null)).toBeNull();
@@ -30,6 +39,31 @@ describe('NumericTransformer', () => {
 
     it('should return a number unchanged', () => {
       expect(transformer.from(42)).toBe(42);
+    });
+
+    it.each([NaN, Infinity, -Infinity, 'NaN', 'Infinity', '-Infinity'])(
+      'throws DataCorruptionException for invalid numeric string %s',
+      (value) => {
+        expect(() => transformer.from(value as number | string)).toThrow(DataCorruptionException);
+      },
+    );
+
+    it('throws a contextual corruption error and logs available row context', () => {
+      const loggerError = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+
+      try {
+        expect(() => transformer.from('NaN', { columnName: 'amount', rowId: 'row-1' })).toThrow(
+          expect.objectContaining({
+            name: 'DataCorruptionException',
+            message: expect.stringContaining('column "amount", row "row-1"'),
+          }),
+        );
+        expect(loggerError).toHaveBeenCalledWith(
+          expect.stringContaining('column "amount", row "row-1"'),
+        );
+      } finally {
+        loggerError.mockRestore();
+      }
     });
 
     it('should return null when value is null', () => {

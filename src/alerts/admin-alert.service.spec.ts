@@ -52,6 +52,23 @@ describe('AdminAlertService', () => {
     expect(result?.occurrenceCount).toBe(2);
   });
 
+  it('supports an alert-specific cooldown without changing the global cooldown', async () => {
+    const lastNotifiedAt = new Date(Date.now() - 45 * 60_000);
+    findOne.mockResolvedValue({
+      id: 'alert-2',
+      type: AdminAlertType.DB_POOL_EXHAUSTED,
+      dedupeKey: 'db-pool-high-utilization',
+      status: AdminAlertStatus.ACKNOWLEDGED,
+      message: 'old',
+      occurrenceCount: 1,
+      thresholdValue: 1,
+      metadata: null,
+      lastNotifiedAt,
+      acknowledgedAt: lastNotifiedAt,
+      acknowledgedBy: 'admin-1',
+    });
+  });
+
   it('fires the same alert type for two different merchants independently (#1254)', async () => {
     findOne.mockResolvedValue(null);
 

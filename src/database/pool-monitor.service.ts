@@ -31,15 +31,22 @@ export const dbPoolWaiting = new Gauge({
   help: 'Number of queries waiting for a DB pool connection',
 });
 
+/** Ratio of checked-out connections to the configured maximum pool size. */
+export const dbPoolUtilizationRatio = new Gauge({
+  name: 'db_pool_utilization_ratio',
+  help: 'Database connection pool utilization (active / max connections)',
+});
+
 const HIGH_UTILIZATION_RATIO = 0.8;
 const HIGH_UTILIZATION_SUSTAIN_MS = 60_000;
+const HIGH_UTILIZATION_ALERT_COOLDOWN_MS = 60 * 60_000;
 
 /**
  * Monitors the TypeORM connection pool and logs a warning when the pool
  * is exhausted (all connections in use). Runs a periodic check every 30s.
  * Also raises an admin alert so the operations team is paged, and exports
  * pool gauges to Prometheus (db_pool_size, db_pool_active_connections,
- * db_pool_waiting_queries).
+ * db_pool_waiting_queries, db_pool_utilization_ratio).
  */
 @Injectable()
 export class PoolMonitorService implements OnModuleInit {
@@ -69,11 +76,12 @@ export class PoolMonitorService implements OnModuleInit {
     const idle: number = pool.idleCount ?? 0;
     const waiting: number = pool.waitingCount ?? 0;
     const active = total - idle;
-    const max: number = pool.options?.max ?? total;
+    const max: number = pool.options?.max ?? Number(process.env.DB_POOL_MAX ?? 20);
 
     dbPoolSize.set(total);
     dbPoolActive.set(active);
     dbPoolWaiting.set(waiting);
+    dbPoolUtilizationRatio.set(max > 0 ? active / max : 0);
 
     const now = Date.now();
     if (max > 0 && active / max > HIGH_UTILIZATION_RATIO) {
@@ -91,6 +99,7 @@ export class PoolMonitorService implements OnModuleInit {
       await this.alertService.raise({
         type: AdminAlertType.DB_POOL_EXHAUSTED,
         dedupeKey: 'db-pool-high-utilization',
+        cooldownMs: HIGH_UTILIZATION_ALERT_COOLDOWN_MS,
         message,
         metadata: { total, active, max, waiting },
         thresholdValue: 1,

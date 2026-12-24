@@ -1,0 +1,64 @@
+import { Process, Processor } from '@nestjs/bull';
+import { ConflictException } from '@nestjs/common';
+import type { Job } from 'bull';
+import { InjectRepository } from '@nestjs/typeorm';
+import { Repository } from 'typeorm';
+import { CacheService } from '../cache/cache.service';
+import { Settlement } from '../settlements/entities/settlement.entity';
+import { SettlementsService } from '../settlements/settlements.service';
+import { DEFAULT_QUEUE_JOB, QUEUE_NAMES } from './queue.constants';
+import { BaseQueueProcessor } from './base-queue.processor';
+
+@Processor(QUEUE_NAMES.settlement)
+export class SettlementQueueProcessor extends BaseQueueProcessor {
+  constructor(
+    private readonly settlementsService: SettlementsService,
+    private readonly cacheService: CacheService,
+    @InjectRepository(Settlement)
+    private readonly settlementsRepo: Repository<Settlement>,
+  ) {
+    super(SettlementQueueProcessor.name);
+  }
+
+  @Process(DEFAULT_QUEUE_JOB)
+  async handle(job: Job<{ settlementId: string }>): Promise<void> {
+    this.logJob(job);
+    const { settlementId } = job.data;
+
+    const settlement = await this.settlementsRepo.findOne({
+      where: { id: settlementId },
+      relations: ['payments'],
+    });
+
+    if (!settlement) {
+      this.logger.error(`Settlement ${settlementId} not found`);
+      return;
+    }
+
+    if (!settlement.payments || settlement.payments.length === 0) {
+      this.logger.error(`Settlement ${settlementId} has no linked payments`);
+      return;
+    }
+
+    const lockKey = `lock:settlement:merchant:${settlement.merchantId}`;
+    const lockToken = await this.cacheService.acquireLock(lockKey, 60_000);
+
+    if (!lockToken) {
+      this.logger.debug(`Concurrency lock active for merchant ${settlement.merchantId}. Retrying.`);
+      throw new ConflictException(
+        `Merchant ${settlement.merchantId} is already processing a settlement.`,
+      );
+    }
+
+    try {
+      await this.settlementsService.processSettlement(settlementId);
+    } finally {
+      await this.cacheService.releaseLock(lockKey, lockToken);
+    }
+  }
+
+  @Process('export')
+  async handleExport(job: Job<{ settlementExportId: string }>): Promise<void> {
+    await this.settlementsService.generateCsvExport(job.data.settlementExportId);
+  }
+}

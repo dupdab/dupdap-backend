@@ -3,11 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import axios from 'axios';
 import { Repository } from 'typeorm';
-import {
-  AdminAlert,
-  AdminAlertStatus,
-  AdminAlertType,
-} from './admin-alert.entity';
+import { AdminAlert, AdminAlertStatus, AdminAlertType } from './admin-alert.entity';
 
 interface RaiseAlertInput {
   type: AdminAlertType;
@@ -17,6 +13,7 @@ interface RaiseAlertInput {
   message: string;
   metadata?: Record<string, unknown>;
   thresholdValue: number;
+  cooldownMs?: number;
 }
 
 @Injectable()
@@ -54,7 +51,7 @@ export class AdminAlertService {
       existing.thresholdValue = input.thresholdValue;
       existing.occurrenceCount += 1;
 
-      if (this.isCoolingDown(existing, now)) {
+      if (this.isCoolingDown(existing, now, input.cooldownMs)) {
         return this.adminAlertRepo.save(existing);
       }
 
@@ -147,8 +144,7 @@ export class AdminAlertService {
     if (alert.status !== AdminAlertStatus.OPEN) {
       return false;
     }
-    const thresholdMs =
-      this.getNumberEnv('ADMIN_ALERT_OVERDUE_MINUTES', 60) * 60_000;
+    const thresholdMs = this.getNumberEnv('ADMIN_ALERT_OVERDUE_MINUTES', 60) * 60_000;
     return this.getAlertAgeMs(alert, now) > thresholdMs;
   }
 
@@ -196,21 +192,18 @@ export class AdminAlertService {
     return value >= this.getNumberEnv('ADMIN_ALERT_FAILURE_THRESHOLD', 1);
   }
 
-  private isCoolingDown(alert: AdminAlert, now: Date): boolean {
+  private isCoolingDown(alert: AdminAlert, now: Date, cooldownMs?: number): boolean {
     if (!alert.lastNotifiedAt) {
       return false;
     }
 
-    const cooldownMs =
-      this.getNumberEnv('ADMIN_ALERT_COOLDOWN_MINUTES', 30) * 60_000;
-    return now.getTime() - alert.lastNotifiedAt.getTime() < cooldownMs;
+    const effectiveCooldownMs =
+      cooldownMs ?? this.getNumberEnv('ADMIN_ALERT_COOLDOWN_MINUTES', 30) * 60_000;
+    return now.getTime() - alert.lastNotifiedAt.getTime() < effectiveCooldownMs;
   }
 
   private async notify(alert: AdminAlert): Promise<void> {
-    await Promise.allSettled([
-      this.notifySlack(alert),
-      this.notifyEmail(alert),
-    ]);
+    await Promise.allSettled([this.notifySlack(alert), this.notifyEmail(alert)]);
   }
 
   private async notifySlack(alert: AdminAlert): Promise<void> {
